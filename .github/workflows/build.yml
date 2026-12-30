@@ -1,0 +1,29 @@
+name: Macmony
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r28c
+      - name: Build and test on Apple Silicon
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          test "$(uname -m)" = arm64
+          brew install lld
+          make test app
+          codesign --verify --deep --strict build/Macmony.app
+          if unzip -Z1 build/Macmony-arm64.zip | grep -E '/devices/|\.img$|/recovery/'; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Macmony-arm64
+          path: build/Macmony-arm64.zip

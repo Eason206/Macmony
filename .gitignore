@@ -1,0 +1,13 @@
+.venv/
+build/
+__pycache__/
+/devices/
+
+.DS_Store
+*.zip
+*.img
+*.sparsebundle/
+*.ko
+*.cpio
+*.partial
+*.dtb
