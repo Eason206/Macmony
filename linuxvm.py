@@ -1,5 +1,8 @@
 """Macmony Linux/HVF backend. No host disk passthrough, network or shared folders."""
 import json
+import fcntl
+import threading
+import controls
 import os
 from pathlib import Path
 import shutil
@@ -40,11 +43,12 @@ def recovery_ramdisk(image, assets):
     job['cmds'][:0] = [
         'mkdir /dev/block 0755 root root','mkdir /dev/block/by-name 0755 root root',
         'symlink /dev/block/ram0 /dev/block/by-name/misc',
-        'symlink /dev/block/ram1 /dev/block/by-name/userdata','start mm_display']
-    doc['services'].append(dict(name='mm_display',path=['/bin/mm_display'],uid=0,gid=[0],
-                                once=1,secon='u:r:updater:s0'))
+        'symlink /dev/block/ram1 /dev/block/by-name/userdata']
+    service=next(s for s in doc['services'] if s['name']=='updater')
+    service['path']=['/bin/dispatch']
     overlay = cpio([(cfg,0o100644,json.dumps(doc).encode()),
-                    ('bin/mm_display',0o100755,(assets/'modeset').read_bytes())])
+                    ('bin/dispatch',0o100755,(assets/'dispatch').read_bytes()),
+                    ('lib64/libmacmony.so',0o100755,(assets/'libmacmony.so').read_bytes())])
     return disk+bytes(-len(disk)%4)+overlay
 
 
@@ -111,6 +115,20 @@ def guest_data(base):
 
 
 def run(base, assets, kernel, recovery=False, monitor=None):
+    base=Path(base).resolve()
+    if not Path(kernel).is_file():
+        raise FileNotFoundError('未配置兼容的 ARM64 Linux Image')
+    if not base.is_dir():
+        raise FileNotFoundError('设备目录不存在')
+    with (base/'.vm-lock').open('a+b') as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError('该设备已有虚拟机正在运行') from exc
+        return launch(base, assets, kernel, recovery, monitor)
+
+
+def launch(base, assets, kernel, recovery=False, monitor=None):
     base,assets,kernel = [Path(p).resolve() for p in (base,assets,kernel)]
     os.environ['PATH']='/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
     for name in ('fdtput','qemu-system-aarch64'):
@@ -119,8 +137,12 @@ def run(base, assets, kernel, recovery=False, monitor=None):
     if not kernel.is_file():
         raise FileNotFoundError('未配置兼容的 ARM64 Linux Image')
     width,height = (720,1620) if base.name=='phone' else (1280,720)
+    cpus=os.environ.get('MACMONY_CPUS','4')
+    memory=os.environ.get('MACMONY_RAM','3072')
+    if cpus not in ('2','4','6','8') or memory not in ('3072','4096','6144','8192'):
+        raise ValueError('无效的虚拟机配置')
     machine='virt,accel=hvf,gic-version=3'
-    common=['qemu-system-aarch64','-cpu','host','-smp','4','-m','3072','-nic','none','-device','ramfb']
+    common=['qemu-system-aarch64','-cpu','host','-smp',cpus,'-m',memory,'-nic','none','-device','ramfb','-device','virtio-keyboard-pci,addr=9','-device','virtio-tablet-pci,addr=10']
     with tempfile.TemporaryDirectory(prefix='macmony-',dir='/tmp') as tmp:
         work = Path(tmp)
         dtb = work/'vm.dtb'
@@ -145,7 +167,7 @@ def run(base, assets, kernel, recovery=False, monitor=None):
             drives += ['-drive','if=none,id=userdisk,format=raw,file='+str(data).replace(',',',,'),
                        '-device','virtio-blk-pci,drive=userdisk,addr=7']
         (work/'ramdisk').write_bytes(disk)
-        label='Recovery preview' if recovery else 'System'
+        label='Recovery' if recovery else 'System'
         print('正在启动独立虚拟机 · '+label,flush=True)
         # Recovery uses an isolated development guest policy for virtual devices.
         cmdline='console=ttyAMA0 rdinit='+init+' panic=-1 loglevel=7 audit_backlog_limit=2048'
@@ -158,16 +180,20 @@ def run(base, assets, kernel, recovery=False, monitor=None):
         embedded = monitor is None and base.name=='phone'
         if embedded:
             display=['-display','none','-vnc','unix:'+str(work/'display.sock'),'-monitor','none']
-        cmd=[*common,'-M',machine,'-dtb',dtb,'-kernel',work/'Image','-initrd',work/'ramdisk',
+        qmp=work/'control.sock'
+        cmd=[*common,'-qmp','unix:'+str(qmp)+',server=on,wait=off','-M',machine,'-dtb',dtb,'-kernel',work/'Image','-initrd',work/'ramdisk',
              '-append',cmdline,'-name','Macmony '+label,'-no-reboot','-serial','stdio',*display,*drives]
-        with (base/'boot.log').open('w',buffering=1) as log:
-            guest=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+        with (base/('recovery.log' if recovery else 'boot.log')).open('w',buffering=1) as log:
+            guest=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+            if monitor is None:
+                threading.Thread(target=controls.forward,args=(qmp,0,recovery),daemon=True).start()
             old=signal.signal(signal.SIGTERM,lambda *_: guest.terminate())
             fault=False
             try:
                 for raw in guest.stdout:
                     line=raw.decode(errors='replace').strip()
-                    if any(s in line for s in ('Kernel panic','Macmony: stopped at','ProcessCriticalProcessFault','reboot: Restarting system')):
+                    if any(s in line for s in ('Kernel panic','Macmony: stopped at','ProcessCriticalProcessFault')) or (
+                            not recovery and 'reboot: Restarting system' in line):
                         fault=True
                     if embedded and 'Initialized simpledrm' in line:
                         print('@screen '+str(work/'display.sock'),flush=True)
@@ -177,8 +203,10 @@ def run(base, assets, kernel, recovery=False, monitor=None):
                         log.flush()
                         print(line,flush=True)
                 code = guest.wait()
+                if recovery and code==0 and not fault:
+                    print('恢复环境已关闭',flush=True)
                 if fault:
-                    print('虚拟机启动中断，详情见设备目录下的 boot.log',flush=True)
+                    print(f'虚拟机启动中断，详情见设备目录下的 {Path(log.name).name}',flush=True)
                     return 70
                 return code
             finally:

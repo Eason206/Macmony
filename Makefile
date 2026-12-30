@@ -18,6 +18,17 @@ build/hello: build/hello.o
 build/dynamic: build/hello.o
 	ld.lld -pie --dynamic-linker /lib/ld-musl-aarch64.so.1 $< -o $@
 
+ifeq ($(shell uname -s),Darwin)
+build/phone-layout-test: App/PhoneLayout.swift Tests/PhoneLayoutTests.swift
+	mkdir -p build
+	swiftc $^ -o $@
+
+.PHONY: bezel-test
+bezel-test: build/phone-layout-test
+	./build/phone-layout-test
+test: bezel-test
+endif
+
 test: .venv/ready build/hello build/dynamic
 	$(PY) -m unittest -v
 

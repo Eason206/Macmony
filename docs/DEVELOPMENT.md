@@ -2,20 +2,20 @@
 
 Apple Silicon 上的 HarmonyOS 启动实验。macOS 启动器使用 SwiftUI，系统启动实验通过 QEMU 和 Hypervisor.framework 运行 Linux ARM64 内核。恢复 Shell 使用独立的 Unicorn 用户态运行时。
 
-**当前版本无法完成设备激活。** 恢复预览展示固件内的 updater 在虚拟机中自己生成的首帧。它是静态的，尚不响应界面中的按键或触摸。这个页面与正常启动时的首次设置向导不同。请勿将预览当作完整系统支持。
+## 使用华为固件
 
-## 使用
+应用面向 macOS 13 以上的 Apple Silicon Mac。安装 Homebrew 的 QEMU 后，在侧栏选设备，点「下载并安装」。有完整固件的可以在更多菜单选择本地 ZIP。只接受指定机型和版本。预留至少 19 GB（手机）或 34 GB（电脑）空间，应用数据增多后需要更多空间。
 
-应用最低部署目标为 macOS 13，当前只在开发用 Apple Silicon Mac 上测试。运行时的设备根目录为 `~/Library/Application Support/Macmony`。每个机型在 devices 下分别保留下载和分区。仓库与应用包不包含华为固件、Linux 内核或用户数据。
-
-1. 在侧栏选择 MateBook Pro 或 Pura 70 Pro+。「恢复工具」中的「在线准备」只下载取得恢复镜像所需的部分。「打开 Shell」可执行原版 Shell 单条命令，例如 `echo $((6*7))`。每条命令单独创建进程。
-2. 「预览恢复画面」需要本机安装 QEMU 与 dtc，并在设备根目录的 kernel 目录放入可信的兼容 Linux 内核 Image。手机预览嵌入 Macmony，可开关银色手机边框。电脑预览在独立 QEMU 窗口显示。首次出现画面可能需要十几秒。
-3. 完整系统实验使用「下载并安装」或更多菜单里的本地 ZIP。只接受指定型号和版本。Pura 70 Pro+ 7.0.0.107 的完整包约 7.05 GB，MateBook Pro 7.0.0.105 约 11.96 GB。分别预留 19 和 34 GB。通过 HTTPS 分段下载，支持断点续传，逐分区核对包内 SHA-256，不验证发行者签名。只使用已获授权且可信的文件。
-4. 完整系统启动使用只读的 system、vendor、chip_prod、sys_prod 和 cust 分区。首次启动需安装 Homebrew 的 e2fsprogs。每台设备单独使用 4 GiB 稀疏 ext4 数据盘 userdata.img。停止虚拟机相当于断电，下次启动可能需要日志恢复。诊断输出保存在各设备目录下的 boot.log。启动器全屏和键盘映射测试只作用于启动器，系统输入服务尚未接通。
+- 运行目录在 `~/Library/Application Support/Macmony`。每台设备单独保留下载和分区。应用通过 HTTPS 从华为下载更新包，支持断点续传。提取时核对分区表内的 SHA-256，不验证发行者签名。请只使用已获授权且来源可信的固件。
+- 首次启动从 [iDroidmony v0.1.1 发布页](https://github.com/ZONGRUICHD-Rd/iDroidmony/releases/tag/v0.1.1) 获取约 81 MB 的包。校验包哈希后只提取 kernel、guest.erofs 和 data.sparse。每次启动重新核对三个文件的哈希。Macmony 不运行上游 iOS 应用。内核和固件均不在分发包里。
+- `harmony_guest.py` 调用 QEMU 和 Hypervisor.framework。system、vendor、chip_prod、sys_prod、cust 和驱动盘只读，用户数据写入每台设备自己的 `compat-data.img`。它是标称 64 GiB 的稀疏文件，实际占用随写入增长。旧实验的 userdata.img 会保留。虚拟机默认离线，设置中可为具体设备开启用户态 NAT，重启后生效。没有共享 Mac 目录或转发入站端口。
+- 每次开机从 App 的客体启动程序创建临时 initramfs。上游软件渲染器和 virtio-gpu 负责图形，App 的本地 RFB 客户端接收实际画面。手机默认双核，流畅模式为 480×1080，关闭后为 720×1620。电脑 1440×960，默认四核。输入和关机经私有 virtio 串口发送。电脑在画面取得焦点时转发键盘，失焦会松开按键。鼠标模拟单指触摸。音频输出尚未接入。
+- 首次启动时请等安装系统应用完成。日志在 `devices/phone/harmony.log` 或 `devices/pc/harmony.log`。启动标志、运行事件和首次设置是不同的检查点。测试需确认实际能点击切换页面。账号、条款和激活由用户自己处理。
+- 「恢复工具」是单独的调试入口。「在线准备」只提取恢复环境。「打开 Shell」每次执行一条命令，例如 `echo $((6*7))`。「启动系统恢复」才需要另备 dtc 和 `kernel/Image`，使用 recovery.log。
 
 ## 构建和验证
 
-需要 Git、Xcode（推荐 26 以上以编译 Icon Composer 资源）、Python 3.11、ld.lld 和 Android NDK。设置 ANDROID_NDK_HOME 指向 NDK 根目录。NDK 用于交叉编译一个独立的 Linux DRM 辅助程序。无需在目标机安装 Android 模拟器。若 Xcode 不支持 .icon，则使用相同设计预编译的 icns。
+需要 Git、Xcode（推荐 26 以上以编译 Icon Composer 资源）、Python 3.11、Homebrew 的 llvm、lld 和 Android NDK。设置 ANDROID_NDK_HOME 指向 NDK 根目录。NDK 提供 DRM 头文件和恢复环境的交叉编译工具。vm/guest/deps.py 在 build 目录按固定提交取得 iDroidmony 客体源码，校验 Alpine 的编译依赖，使用 Clang 生成静态 ARM64 启动程序。vm/guest/build-host.sh 和 desktop.inc 记录显示密度、PC 驱动映射等改动；保留上游在 `gen` 覆盖层写入 `sys_prod/etc/oobe/oobe_page.json` 的逻辑，按与 Droidmony 相同的页面键删除激活锁和恢复密钥页面，但不启用上游对 AppKit 的二进制改动。无需在目标机安装 Android 模拟器。若 Xcode 不支持 .icon，则使用相同设计预编译的 icns。
 
 ```sh
 make test
@@ -25,18 +25,26 @@ open build/Macmony.app
 
 分发包位于 `build/Macmony-arm64.zip`。本地使用临时签名，未做 Developer ID 签名或 Apple 公证。GitHub Actions 尝试构建开发包，不会自动发布 Release。发布前请检查所有依赖的许可、对应源码及分发条件。
 
-### 内核要求
+### 首次设置的重启测试
 
-本机验证使用面向 QEMU virt 的 Linux 6.12.52，4 KiB 页、零加载偏移、未压缩 ARM64 Image，启用 initramfs、PL011、simpledrm、DRM fbdev、原生 Binder 设备（关闭 BinderFS）、OpenHarmony AccessToken、RAM 块设备、devtmpfs、PCI、virtio-blk、EROFS 和 ext4。如果 virtio PCI/块驱动是模块，在 Image 同目录提供匹配的 virtio_pci_legacy_dev.ko、virtio_pci_modern_dev.ko、virtio_pci.ko 和 virtio_blk.ko。不要使用真实手机分区或 Mac 的系统盘。内核仅作为虚拟机启动输入。
+使用已初始化的用户数据盘重启，等到出现欢迎按钮，点击进入语言选择。继续到地区选择后验证上一步，避免仅根据启动动画、背景或运行标志判断成功。测试账户激活前请由使用者自己确认协议。
 
-- linuxvm.py 配置无网络的虚拟机，使用 4 个虚拟 CPU、3 GiB 内存，不共享 Mac 目录。仅恢复实验在虚拟机内使用开发用 permissive 策略。主机安全设置不变。
-- vm/scanout.S 经 QEMU fw_cfg 选择 RAMFB，向未改动的 Linux Image 转交启动参数。虚拟设备树为 simpledrm 预留 8 MiB。vm/modeset.c 在恢复环境中校验并展示本次启动生成的 BMP 首帧。没有内置鸿蒙画面。
+手机首次设置中的激活异常页由客体启动程序在每次开机时写入的 `gen/sys_prod/etc/oobe/oobe_page.json` 跳过，只删除 `activation_lock`、`activation_lock_fail`、`recover_key`、`recovery_key_cloud` 四个页面，不替换原厂向导。用 `compat-data.img` 副本验证时，向导会从欢迎页经过语言、地区、快速启用、协议与声明、隐私、WLAN，继续到锁屏密码和华为账号登录，不再停留在「设备激活异常」。账号登录、服务条款和后续激活仍由使用者本人处理，未验证进入桌面。该文件位于临时 `gen` 层，每次开机重新生成。
+
+在开发机上，手机向导加载资源时会反复产生 THREAD_BLOCK_6S，日志记录的实际检查间隔只有 30 ms。参考[框架的定时器实现](https://github.com/openharmony/ability_ability_runtime/blob/master/frameworks/native/appkit/dfr/watchdog.cpp)，参数以千分比表示。客体启动脚本将其设置为 3000，软件渲染下每 9 秒检查一次，并移除上游对单个应用的例外。该设置只影响虚拟机内的应用无响应检测。对开机向导或桌面应用都没有修改二进制文件。
+
+### 仅用于恢复模式的内核要求
+
+本机验证使用面向 QEMU virt 的 Linux 6.12.52，4 KiB 页、零加载偏移、未压缩 ARM64 Image，启用 initramfs、PL011、simpledrm、DRM fbdev、原生 Binder 设备（关闭 BinderFS）、OpenHarmony AccessToken、RAM 块设备、devtmpfs、PCI、virtio-blk、virtio-input、evdev、EROFS 和 ext4。如果 virtio PCI/块驱动是模块，在 Image 同目录提供匹配的 virtio_pci_legacy_dev.ko、virtio_pci_modern_dev.ko、virtio_pci.ko 和 virtio_blk.ko。不要使用真实手机分区或 Mac 的系统盘。内核仅作为虚拟机启动输入。
+
+- linuxvm.py 配置无网络的虚拟机，使用 默认 4 个虚拟 CPU、4 GiB 内存，不共享 Mac 目录。仅恢复实验在虚拟机内使用开发用 permissive 策略。主机安全设置不变。
+- vm/scanout.S 经 QEMU fw_cfg 选择 RAMFB，向未改动的 Linux Image 转交启动参数。虚拟设备树为 simpledrm 预留 8 MiB。恢复环境通过 vm/dispatch.S 启动原版 updater。vm/input.cpp 对接 HDI 输入接口，将不透明 ARGB 帧适配为 simpledrm 支持的 XRGB 并刷新显示。该适配只用于恢复环境。
 - vm/stage.c 在完整系统实验中装入匹配的 virtio 模块，挂载只读系统分区与单独的数据盘并执行原版 init。完整系统仍需要服务、设备驱动、图形合成和输入适配。
 - prepare.py 和 volume.sh 为早期 CLI 提取实验保留。图形版的虚拟机直接使用分区，不需要创建 APFS 稀疏卷。
 
 ### 参考及来源
 
-参考 [HarmonyMac 的架构说明](https://github.com/0x535a/HarmonyMac) 和 [Droidmony 的设计文档](https://github.com/NarYuki/Droidmony/blob/main/docs/how-it-works.md)。虚拟机引导与显示代码在本项目中独立实现。QEMU 接口参考 [fw_cfg 规范](https://www.qemu.org/docs/master/specs/fw_cfg.html) 和 [RAMFB 实现](https://github.com/qemu/qemu/blob/master/hw/display/ramfb.c)。
+参考 [HarmonyMac 的架构说明](https://github.com/0x535a/HarmonyMac) 和 [Droidmony 的设计文档](https://github.com/NarYuki/Droidmony/blob/main/docs/how-it-works.md)。正常启动使用 [iDroidmony 客体](https://github.com/ZONGRUICHD-Rd/iDroidmony/tree/v0.1.1/ios/guest)。Macmony 自行实现 macOS 的虚拟机管理、画面接收和输入处理。QEMU 接口参考 [fw_cfg 规范](https://www.qemu.org/docs/master/specs/fw_cfg.html) 和 [RAMFB 实现](https://github.com/qemu/qemu/blob/master/hw/display/ramfb.c)。
 
 恢复 Shell 构建依赖 [Droidmony 固定版本](https://github.com/NarYuki/Droidmony/tree/8cfea2bbe1c7e734a45596714e7a24f1494798f9)，上游为 AGPL-3.0。build-reference.sh 下载上游或读取 DROIDMONY_SRC，在 build/ref 下构建原版 msh 和仅用于 Unicorn 的变体。修改版在模拟器层接收 SVC，避免依赖 Linux 的 seccomp。包内 Source 目录附上上游运行时源码、修改、脚本和许可。请勿在模拟器外运行此变体。Unicorn 后端不提供完整安全隔离。
 
@@ -48,4 +56,4 @@ App/Macmony.icon 和备用图标来自项目所有者提供的设计。
 
 下载器对每个设备单独加锁。速度由最近 12 秒的传输量估算，包括尚未完成写入的网络分段。续传时从最后一个完整分段开始。下载期间可切换到另一台设备，侧栏保留任务进度。设备照片和应用图标均由项目所有者提供。
 
-手机使用 720×1620 的 RAMFB，经专用临时目录中的 Unix 套接字传给原生窗口，不开放 TCP 端口。App/Devices 下的透明设备素材仅用于界面和边框。vm/binder.sh 在内核中为每笔 Binder 事务记录发送者的真实 AccessToken 和进程号，原有的服务权限检查仍由鸿蒙处理。
+手机恢复模式使用 720×1620 的 RAMFB，经专用临时目录中的 Unix 套接字传给原生窗口，不开放 TCP 端口。App/Devices 下的透明设备素材仅用于界面和边框。vm/binder.sh 在内核中为每笔 Binder 事务记录发送者的真实 AccessToken 和进程号，原有的服务权限检查仍由鸿蒙处理。

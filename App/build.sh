@@ -4,7 +4,7 @@ out=$(mktemp -d build/package.XXXXXX)
 app="$out/Macmony.app"
 res="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$res" build/art
-swiftc -target arm64-apple-macos13.0 App/Macmony.swift App/Keys.swift App/PhoneDisplay.swift -o "$app/Contents/MacOS/Macmony"
+swiftc -O -target arm64-apple-macos13.0 App/Macmony.swift App/Keys.swift App/PhoneLayout.swift App/PhoneDisplay.swift App/Controls.swift -o "$app/Contents/MacOS/Macmony"
 if xcrun actool App/Macmony.icon --compile build/art --platform macosx --minimum-deployment-target 13.0 --app-icon Macmony --output-partial-info-plist build/art.plist --target-device mac --output-format human-readable-text && test -f build/art/Assets.car; then
     cp build/art/Assets.car build/art/Macmony.icns "$res/"
 else
@@ -13,7 +13,12 @@ fi
 cp App/Devices/*.png "$res/"
 cp App/Info.plist "$app/Contents/"
 sh vm/build.sh
-cp build/stage build/modeset build/scanout.bin build/ref/unicorn/msh "$res/"
+export PATH="/opt/homebrew/opt/llvm/bin:$PATH"
+python3 vm/guest/deps.py
+mkdir -p "$res/guest"
+cp build/guest/host build/guest/source-revision build/guest/guest-source.tar.gz build/guest/guest-license "$res/guest/"
+cp vm/guest/pointer.py vm/guest/build-host.sh vm/guest/deps.py vm/guest/desktop.inc "$res/guest/"
+cp build/stage build/dispatch build/libmacmony.so build/scanout.bin build/ref/unicorn/msh "$res/"
 
 ditto build/bin/worker "$res/worker"
 src=${DROIDMONY_SRC:-build/Droidmony}
@@ -27,6 +32,13 @@ cp "$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 ditto -c -k --norsrc --noextattr --keepParent "$app" "$out/Macmony-arm64.zip"
-if test -d build/Macmony.app; then mv build/Macmony.app "$out/Previous.app"; fi
-mv "$app" build/Macmony.app
+# Keep a live bundle in place. Moving it breaks Finder references and can
+# disrupt a running VM when its worker loads resources later in the session.
 mv "$out/Macmony-arm64.zip" build/Macmony-arm64.zip
+if ps -axo comm= | grep -Fq "$PWD/build/Macmony.app/Contents/"; then
+    mv "$app" "$out/next-build.bundle"
+    echo "Macmony 使用中，已保留运行版本。新版见 build/Macmony-arm64.zip"
+else
+    if test -d build/Macmony.app; then mv build/Macmony.app "$out/previous.bundle"; fi
+    mv "$app" build/Macmony.app
+fi

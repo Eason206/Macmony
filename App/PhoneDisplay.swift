@@ -7,7 +7,9 @@ enum ScreenError:Error { case disconnected, protocolMismatch }
 
 final class LocalDisplay {
     private let fd:Int32
-    init(path:String) throws {
+    private let harmonyScanout:Bool
+    init(path:String,harmonyScanout:Bool=true) throws {
+        self.harmonyScanout=harmonyScanout
         fd = socket(AF_UNIX,SOCK_STREAM,0)
         guard fd>=0 else { throw ScreenError.disconnected }
         var addr=sockaddr_un()
@@ -46,7 +48,7 @@ final class LocalDisplay {
         guard count==data.count else { throw ScreenError.disconnected }
     }
     func number(_ n:Int) throws -> Int { try read(n).reduce(0){$0*256+Int($1)} }
-    func receive(_ deliver:(CGImage)->Void) throws {
+    func receive(_ deliver:(CGImage,Bool)->Void) throws {
         let version=Array("RFB 003.008\n".utf8)
         guard try read(12)==version else {throw ScreenError.protocolMismatch}
         try send(version)
@@ -54,14 +56,16 @@ final class LocalDisplay {
         try send([1])
         guard try number(4)==0 else {throw ScreenError.protocolMismatch}
         try send([1])
-        let w=try number(2),h=try number(2)
-        guard w==720 && h==1620 else {throw ScreenError.protocolMismatch}
+        var w=try number(2),h=try number(2)
+        func valid(_ x:Int,_ y:Int)->Bool { x>0 && y>0 && x<=4096 && y<=4096 && x*y<=4096*2160 }
+        guard valid(w,h) else {throw ScreenError.protocolMismatch}
         _=try read(16)
         let length=try number(4)
         guard length<4096 else {throw ScreenError.protocolMismatch}
         _=try read(length)
         try send([0,0,0,0,32,24,0,1,0,255,0,255,0,255,16,8,0,0,0,0])
-        try send([2,0,0,1,0,0,0,0])
+        // Virtio GPU starts with a firmware resolution, then switches modes.
+        try send([2,0,0,2,0,0,0,0,255,255,255,33])
         var pixels=Data(count:w*h*4)
         var incremental:UInt8=0
         while true {
@@ -81,7 +85,15 @@ final class LocalDisplay {
             let count=try number(2)
             for _ in 0..<count {
                 let x=try number(2),y=try number(2),rw=try number(2),rh=try number(2)
-                guard try number(4)==0, x+rw<=w,y+rh<=h, rw>0,rh>0 else { throw ScreenError.protocolMismatch }
+                let encoding=try number(4)
+                if encoding==0xffffff21 {
+                    guard valid(rw,rh) else {throw ScreenError.protocolMismatch}
+                    w=rw;h=rh
+                    pixels=Data(count:w*h*4)
+                    incremental=0
+                    continue
+                }
+                guard encoding==0, x+rw<=w,y+rh<=h, rw>0,rh>0 else { throw ScreenError.protocolMismatch }
                 let raw=try read(rw*rh*4)
                 pixels.withUnsafeMutableBytes { dst in raw.withUnsafeBytes { src in
                     for row in 0..<rh {
@@ -89,46 +101,128 @@ final class LocalDisplay {
                     }
                 }}
             }
-            let flags=CGBitmapInfo.byteOrder32Little.union(CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipFirst.rawValue))
-            if count>0,let provider=CGDataProvider(data:pixels as CFData),
+            // The software compositor copies RGBX layers into an XR24 scanout.
+            // Interpret the received bytes directly. RAMFB recovery uses BGRX.
+            let flags=harmonyScanout
+                ? CGBitmapInfo.byteOrder32Big.union(CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipLast.rawValue))
+                : CGBitmapInfo.byteOrder32Little.union(CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipFirst.rawValue))
+            if incremental != 0,count>0,let provider=CGDataProvider(data:pixels as CFData),
                let image=CGImage(width:w,height:h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,
                                  space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:flags,provider:provider,
-                                 decode:nil,shouldInterpolate:true,intent:.defaultIntent) { deliver(image) }
+                                 decode:nil,shouldInterpolate:true,intent:.defaultIntent) {
+                let visible=pixels.withUnsafeBytes { (buf:UnsafeRawBufferPointer)->Bool in
+                    for i in stride(from:0,to:buf.count-3,by:388) {
+                        if buf[i]>12 || buf[i+1]>12 || buf[i+2]>12 {return true}
+                    }
+                    return false
+                }
+                deliver(image,visible)
+            }
         }
     }
 }
 
 struct PhoneDisplay: View {
     @ObservedObject var session:Session
+    @Binding var settings:Bool
+    @State private var started:Date?
     @AppStorage("phoneBezel") private var showFrame=true
     private static let frame=NSImage(contentsOf:assets.appendingPathComponent("PhoneFrame.png"))
     var body: some View {
         VStack(spacing:12) {
             GeometryReader { geo in
                 let framed=showFrame && Self.frame != nil
-                let k=min(geo.size.width/(framed ? 855:784),geo.size.height/(framed ? 1840:1764))
+                let layout=PhoneLayout(available:geo.size,framed:framed)
                 ZStack {
                     ZStack {
                         Color.black
                         if let image=session.screen {
                             Image(decorative:image,scale:1).resizable().interpolation(.high).scaledToFit()
                         }
-                    }.frame(width:784*k,height:1764*k)
-                     .clipShape(RoundedRectangle(cornerRadius:framed ? 89*k:0))
+                    }.frame(width:layout.display.width,height:layout.display.height)
+                     .clipShape(RoundedRectangle(cornerRadius:layout.radius,style:.circular))
+                     .contentShape(RoundedRectangle(cornerRadius:layout.radius,style:.circular))
+                     .gesture(DragGesture(minimumDistance:0,coordinateSpace:.local)
+                         .onChanged { value in
+                             if started==nil {started=value.time}
+                         }
+                         .onEnded { value in
+                             let t=value.time.timeIntervalSince(started ?? value.time)
+                             started=nil
+                             let begin=layout.normalized(value.startLocation)
+                             let end=layout.normalized(value.location)
+                             if hypot(value.translation.width,value.translation.height)<5 {
+                                 session.tap(begin.x,begin.y)
+                             } else if session.action != "preview" {
+                                 session.swipe(from:begin,to:end,duration:t)
+                             }
+                         })
+                     .offset(y:layout.offset)
                     if framed,let frame=Self.frame {
                         Image(nsImage:frame).resizable().interpolation(.high)
-                            .frame(width:855*k,height:1840*k).allowsHitTesting(false)
+                            .frame(width:layout.body.width,height:layout.body.height).allowsHitTesting(false)
                     }
                 }.shadow(color:.black.opacity(0.21),radius:9,y:5)
                  .frame(width:geo.size.width,height:geo.size.height)
+                 .overlay(alignment:.trailing) {
+                     SideKeys(session:session,settings:$settings)
+                        .padding(.trailing,max(0,(geo.size.width-layout.body.width)/2-87))
+                 }
             }
             HStack {
                 Toggle("手机边框",isOn:$showFrame).toggleStyle(.checkbox)
+                NetworkStatus(session:session,settings:$settings)
                 Spacer()
-                Text(session.status).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                Text(session.feedback.isEmpty ? session.status:session.feedback).font(.callout).foregroundStyle(.secondary).lineLimit(2)
                 Spacer()
                 Button("停止"){session.stop()}
             }
         }.padding(18)
+    }
+}
+
+struct ComputerDisplay: View {
+    @ObservedObject var session:Session
+    @Binding var settings:Bool
+    let full:Bool
+    private var panel:some View {
+        GeometryReader { geo in
+            let w=CGFloat(session.screen?.width ?? 1440)
+            let h=CGFloat(session.screen?.height ?? 960)
+            let scale=min(geo.size.width/w,geo.size.height/h)
+            // Absorb mode rounding and small differences in the Mac safe area.
+            let fill=full && abs(geo.size.width*h/(max(1,geo.size.height)*w)-1)<0.01
+            ZStack {
+                Color.black
+                if let image=session.screen {
+                    Image(decorative:image,scale:1).resizable().interpolation(.high)
+                }
+                DesktopPanel(session:session)
+                if session.waitingForDisplay {
+                    VStack(spacing:14) {
+                        ProgressView().controlSize(.regular)
+                        Text(session.status).font(.callout)
+                        Button("停止"){session.stop()}
+                    }.environment(\.colorScheme,.dark).foregroundStyle(.white)
+                }
+            }
+            .frame(width:fill ? geo.size.width : scale*w,height:fill ? geo.size.height : scale*h)
+            .frame(maxWidth:.infinity,maxHeight:.infinity)
+        }.background(.black)
+    }
+    var body:some View {
+        VStack(spacing:0){
+            panel
+            if !full {
+                HStack {
+                    NetworkStatus(session:session,settings:$settings)
+                    Text(session.status).font(.callout).lineLimit(2)
+                    Spacer()
+                    Button("电源"){ session.send("power") }
+                    Button("设置"){settings=true}
+                    Button("停止"){session.stop()}
+                }.padding(12)
+            }
+        }
     }
 }

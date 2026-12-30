@@ -27,7 +27,11 @@ def main():
             sys.argv = ['firmware',device,'--extract','--zip',str(package)]
             firmware.main()
             (base/'installed').write_text('raw-v2')
-        return linuxvm.run(base,assets,Path('kernel/Image'),recovery=action=='preview')
+        if action=='preview':
+            return linuxvm.run(base,assets,Path('kernel/Image'),recovery=True)
+        import harmony_guest
+        runtime=harmony_guest.ensure_runtime(Path.cwd())
+        return harmony_guest.session(base,runtime,assets)
     if action == 'probe':
         assets = Path(args[0]).resolve()
         paths = ':'.join('/'+str(p.relative_to(root)) for p in (root/'lib64').rglob('*') if p.is_dir())

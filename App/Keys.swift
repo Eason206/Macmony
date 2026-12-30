@@ -38,3 +38,135 @@ struct KeyProbe: NSViewRepresentable {
         }
     }
 }
+
+// Focus belongs to the guest display only. No global event tap or keyboard monitor.
+struct DesktopPanel: NSViewRepresentable {
+    @ObservedObject var session:Session
+    func makeNSView(context:Context)->Panel {
+        let v=Panel()
+        v.session=session
+        DispatchQueue.main.async {v.window?.makeFirstResponder(v)}
+        return v
+    }
+    func updateNSView(_ panel:Panel, context:Context) {
+        panel.session=session
+        panel.useMouse=session.mouseAvailable && session.desktopReady && !session.waitingForDisplay && session.acceptsInput
+    }
+    static func dismantleNSView(_ view:Panel, coordinator:()) { view.releaseHeld() }
+    final class Panel:NSView {
+        weak var session:Session?
+        private var pressed=Set<UInt16>()
+        private var active=false
+        private var lastScroll:TimeInterval=0
+        private var area:NSTrackingArea?
+        private var buttons=Set<Int>()
+        private var localMode=false
+        private var guestMouse:Bool {useMouse && !localMode}
+        override func performKeyEquivalent(with event:NSEvent)->Bool {
+            if event.keyCode==46 && event.modifierFlags.intersection(.deviceIndependentFlagsMask)==[.command,.shift] {
+                releaseHeld()
+                localMode.toggle()
+                window?.invalidateCursorRects(for:self)
+                NSCursor.arrow.set()
+                return true
+            }
+            return super.performKeyEquivalent(with:event)
+        }
+        private var fraction=CGPoint.zero
+        private static let invisible=NSCursor(image:NSImage(size:NSSize(width:16,height:16)),hotSpot:.zero)
+        var useMouse=false { didSet {
+            if oldValue != useMouse {
+                releaseHeld()
+                window?.invalidateCursorRects(for:self)
+            }
+        }}
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let area { removeTrackingArea(area) }
+            let tracking=NSTrackingArea(rect:.zero,options:[.activeInKeyWindow,.inVisibleRect,.mouseMoved,.mouseEnteredAndExited,.cursorUpdate],owner:self)
+            area=tracking
+            addTrackingArea(tracking)
+        }
+        override func cursorUpdate(with event:NSEvent) {
+            (guestMouse ? Self.invisible : NSCursor.arrow).set()
+        }
+        override func mouseExited(with event:NSEvent) {
+            releaseHeld()
+            NSCursor.arrow.set()
+        }
+        override func mouseMoved(with event:NSEvent) {
+            guard guestMouse,window?.isKeyWindow==true else {return}
+            Self.invisible.set()
+            fraction.x+=event.deltaX
+            fraction.y+=event.deltaY
+            let x=Int(fraction.x),y=Int(fraction.y)
+            fraction.x-=CGFloat(x);fraction.y-=CGFloat(y)
+            if x != 0 || y != 0 {session?.send("mouse 0 \(x) \(y)")}
+        }
+        private func button(_ i:Int,_ down:Bool) {
+            if down { buttons.insert(i) } else if buttons.remove(i)==nil {return}
+            session?.send("mouse 1 \(i) \(down ? 1:0)")
+        }
+        override func rightMouseDown(with event:NSEvent){if guestMouse {button(1,true)}}
+        override func rightMouseUp(with event:NSEvent){button(1,false)}
+        override func rightMouseDragged(with event:NSEvent){mouseMoved(with:event)}
+        override var acceptsFirstResponder:Bool {true}
+        override var isFlipped:Bool {true}
+        override func viewDidMoveToWindow() {
+            NotificationCenter.default.removeObserver(self)
+            if let window {
+                NotificationCenter.default.addObserver(self,selector:#selector(releaseHeld),
+                    name:NSWindow.didResignKeyNotification,object:window)
+            }
+        }
+        @objc func releaseHeld(){
+            for i in Array(buttons) {button(i,false)}
+            if useMouse {NSCursor.arrow.set()}
+            for code in pressed {
+                if let key=evKeys[code]{ session?.send("key \(key) 0") }
+            }
+            pressed.removeAll()
+            if active { session?.send("lift"); active=false }
+        }
+        override func resignFirstResponder()->Bool {releaseHeld();return true}
+        func deliver(_ event:NSEvent,_ down:Bool){
+            let code=event.keyCode
+            guard let k=evKeys[code], k<249 else{return}
+            if down {pressed.insert(code)} else {pressed.remove(code)}
+            session?.send("key \(k) \(down ? 1:0)")
+        }
+        override func keyDown(with event:NSEvent){if !event.isARepeat {deliver(event,true)}}
+        override func keyUp(with event:NSEvent){deliver(event,false)}
+        override func flagsChanged(with event:NSEvent){deliver(event,!pressed.contains(event.keyCode))}
+        private func contact(_ event:NSEvent){
+            let p=convert(event.locationInWindow,from:nil)
+            guard bounds.width>0,bounds.height>0 else{return}
+            func unit(_ pos:CGFloat,_ size:CGFloat)->Int { Int(max(0,min(1,pos/size))*32767) }
+            session?.send("point \(unit(p.x,bounds.width)) \(unit(p.y,bounds.height))")
+        }
+        override func mouseDown(with event:NSEvent){
+            window?.makeFirstResponder(self)
+            if guestMouse {button(0,true);return}
+            active=true
+            contact(event)
+        }
+        override func mouseDragged(with event:NSEvent){if guestMouse {mouseMoved(with:event)} else if active {contact(event)}}
+        override func mouseUp(with event:NSEvent){button(0,false);if active {session?.send("lift");active=false}}
+        override func scrollWheel(with event:NSEvent){
+            if guestMouse {
+                guard abs(event.scrollingDeltaY)>0,event.timestamp-lastScroll>0.03 else {return}
+                lastScroll=event.timestamp
+                session?.send("mouse 2 \(event.scrollingDeltaY>0 ? 1 : -1) 0")
+                return
+            }
+            guard !active,abs(event.scrollingDeltaY)>0, event.timestamp-lastScroll>0.17,
+                  bounds.width>0,bounds.height>0 else{return}
+            lastScroll=event.timestamp
+            let p=convert(event.locationInWindow,from:nil)
+            let x=max(0.02,min(0.98,p.x/bounds.width))
+            let y=max(0.15,min(0.85,p.y/bounds.height))
+            let delta:CGFloat=event.scrollingDeltaY>0 ? 0.12 : -0.12
+            session?.swipe(from:CGPoint(x:x,y:y),to:CGPoint(x:x,y:y+delta),duration:0.12)
+        }
+    }
+}

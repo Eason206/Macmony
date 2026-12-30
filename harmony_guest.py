@@ -1,0 +1,333 @@
+"""Macmony host for an external iDroidmony Linux guest.
+
+Use QEMU/HVF on Apple Silicon. The original Huawei partitions stay read-only.
+Only keyboard, touch, time, frame counters and power signals cross the local
+control channel. No host file sharing, forwarded ports or console commands.
+"""
+import fcntl
+import gzip
+import hashlib
+import os
+from pathlib import Path
+import signal
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import zipfile
+import zlib
+
+from linuxvm import DISKS, cpio
+
+VERSION = '0.1.1'
+ARCHIVE_HASH = '82c43b5f3e48ae90f5f932b967b4f78f4df6faf346ddb4bb9d1080b7c529e736'
+SOURCE = 'a6cef246bb6b3aa2d47d4608f46430f91b525c4a'
+URL = ('https://github.com/ZONGRUICHD-Rd/iDroidmony/releases/download/'
+       f'v{VERSION}/iDroidmony-{VERSION}-unsigned.ipa')
+FILES = {
+    'kernel':'e86d270b36761421b0b976778a28a7b7e5d5413567fa2a64d2d5bc9c223a19ff',
+    'guest.erofs':'419b7cdf5686def3a28f3483ded001691bae59a15c39a2542b411a437b5a7c73',
+    'data.sparse':'066e75a3040255ec76ffdad5e331210c65470ec8d8c0c36efca433b68441e43d',
+}
+DISPLAY = {'phone':(720,1620,320), 'pc':(1440,960,160)}
+
+
+def verify(archive):
+    h=hashlib.sha256()
+    with archive.open('rb') as f:
+        for b in iter(lambda:f.read(1<<20),b''):
+            h.update(b)
+    if h.hexdigest()!=ARCHIVE_HASH:
+        raise ValueError('运行组件与上游发布的 SHA-256 不一致')
+
+
+def install(archive,dest):
+    """Use the pinned release's kernel and drivers, not its app or boot policy."""
+    verify(archive)
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        stage=Path(tmp)/'vm'
+        stage.mkdir()
+        with zipfile.ZipFile(archive) as src:
+            for name in FILES:
+                found=[m for m in src.infolist() if m.filename.endswith('.app/guest/'+name)]
+                if len(found)!=1 or not 0<found[0].file_size<384<<20:
+                    raise ValueError('上游包缺少运行组件 '+name)
+                (stage/name).write_bytes(src.read(found[0]))
+        (stage/'source-revision').write_text(SOURCE)
+        stage.rename(dest)
+
+
+def initrd(assets,device):
+    # A combined update may retain the existing phone guest while upgrading
+    # the PC mount driver. Standard source builds use a shared guest.
+    pc=assets/'guest-pc'
+    files=pc if device=='pc' and pc.is_dir() else assets/'guest'
+    if (files/'source-revision').read_text().strip()!=SOURCE:
+        raise ValueError('Linux 启动组件版本不符')
+    records=[(d,0o40755,b'') for d in ('dev','proc','sys')]
+    records.append(('init',0o100755,(files/'host').read_bytes()))
+    return gzip.compress(cpio(records),mtime=0)
+
+
+def make_disk(template,path):
+    if path.is_symlink():
+        raise ValueError('数据盘不能是链接')
+    if path.exists():
+        if not path.is_file() or path.stat().st_size<1<<30:
+            raise ValueError('数据盘不完整，原文件已保留')
+        return
+    unpacker=zlib.decompressobj(-15)
+    raw=unpacker.decompress(template.read_bytes(),128<<20)
+    if not unpacker.eof or len(raw)<16:
+        raise ValueError('数据盘模板解压失败')
+    magic,version,size=struct.unpack_from('<4sIQ',raw)
+    if magic!=b'DMSP' or version!=1 or not 1<<30<=size<=128<<30:
+        raise ValueError('数据盘模板格式错误')
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        disk=Path(tmp)/'init.img'
+        with disk.open('xb') as f:
+            f.truncate(size)
+            i=16
+            end=0
+            while i<len(raw):
+                offset,count=struct.unpack_from('<QQ',raw,i)
+                i+=16
+                if offset<end or offset+count>size or i+count>len(raw):
+                    raise ValueError('无效的稀疏数据范围')
+                f.seek(offset)
+                f.write(raw[i:i+count])
+                i+=count
+                end=offset+count
+            f.flush()
+            os.fsync(f.fileno())
+        os.link(disk,path)
+
+
+def desktop_mode(value,quality="balanced"):
+    # Use the active screen's logical aspect ratio. Limit software GPU load.
+    try:
+        w,h=map(int,value.split('x'))
+    except ValueError:
+        return DISPLAY['pc']
+    if not (320<=w<=16384 and 320<=h<=16384):
+        return DISPLAY['pc']
+    limit,high,pixels={"lite":(1440,720,1000000),"balanced":(1600,1000,1600000),
+                       "sharp":(2560,1600,4100000)}.get(quality,(1600,1000,1600000))
+    scale=min(limit/w,high/h,(pixels/(w*h))**0.5)
+    width,height=(max(320,round(n*scale/2)*2) for n in (w,h))
+    # Avoid unaligned widths such as 1146 on the MacBook Air.
+    width=max(320,round(width/16)*16)
+    if abs((width/height)/(w/h)-1)>0.003:
+        height=max(320,round(width*h/w/2)*2)
+    return width,height,max(100,min(280,round(height/6)))
+
+
+def display_for(device):
+    if device=='pc':
+        return desktop_mode(os.getenv('MACMONY_DESKTOP',''),os.getenv('MACMONY_QUALITY','balanced'))
+    if device=='phone' and os.getenv('MACMONY_LITE')=='1':
+        return 480,1080,213
+    return DISPLAY[device]
+
+
+def command(base, runtime, work, memory, cores, online=False):
+    width,height,dpi=display_for(base.name)
+    if memory not in (3072,4096,6144,8192) or cores not in (2,4,6,8):
+        raise ValueError('虚拟机配置错误')
+    zone=Path('/etc/localtime').resolve().as_posix().partition('/zoneinfo/')[2]
+    if not zone or not all(ch.isalnum() or ch in '/_+.-' for ch in zone):
+        zone='UTC'
+    settings={'w':width,'h':height,'dpi':dpi,'hz':60,'apps':'all','glass':0,
+              'device.model':'HBN-AL10' if base.name=='phone' else 'HAD-W24',
+              'battery':100,'charging':4,'slow':1,'anim':0,'zone':zone}
+    # Avoid stalls in the default software Vulkan buffer queue.
+    settings['para']='persist.rosen.disableddgr.enabled=1'
+    args=['qemu-system-aarch64','-no-user-config','-nodefaults','-no-reboot',
+          '-machine','virt,accel=hvf,gic-version=3','-cpu','host','-m',str(memory),
+          '-smp',str(cores),'-kernel',runtime/'kernel','-initrd',work/'initrd',
+          '-serial','stdio','-display','none','-monitor','none','-vnc',f'unix:{work}/display.sock',
+          '-append','console=ttyAMA0 panic=-1 loglevel=6 '+' '.join(
+              f'drmy.{k}={v}' for k,v in settings.items())]
+    disks={n:base/(n+'.img') for n in DISKS}
+    disks['guest']=runtime/'guest.erofs'
+    disks['data']=base/'compat-data.img'
+    for name,path in disks.items():
+        if not path.is_file():raise FileNotFoundError('缺少分区 '+name)
+        mode='discard=unmap,cache=writeback' if name=='data' else 'readonly=on'
+        spec=f'if=none,format=raw,id={name},{mode},file='+str(path).replace(',',',,')
+        args.extend(['-drive',spec,'-device',f'virtio-blk-pci,drive={name},serial={name}'])
+    args.extend(['-device',f'virtio-gpu-pci,xres={width},yres={height}',
+                 '-netdev','user,id=nic,restrict='+('off' if online else 'on'),'-device','virtio-net-pci,netdev=nic,romfile=',
+                 '-device','virtio-rng-pci','-device','virtio-serial-pci'])
+    for name,backend in [('ctl',f'socket,path={work}/ctl,server=on,wait=off'),('snd','null')]:
+        args.extend(['-chardev',f'{backend},id={name}','-device',
+                     f'virtserialport,chardev={name},name=moe.n4tsu.droidmony.{name}'])
+    return args
+
+
+def gesture(line,width,height):
+    """Encode an allowlisted Macmony event, yielding (guest message, delay)."""
+    if line.startswith('mouse '):
+        parts=line.split()
+        if len(parts)==4:
+            kind,x,y=map(int,parts[1:])
+            if ((kind==0 and max(abs(x),abs(y))<=4096) or
+                (kind==1 and x in (0,1,2) and y in (0,1)) or
+                (kind==2 and abs(x)<=20 and y==0)):
+                yield f'M {kind} {x} {y}',0
+        return
+    keys={'power':116,'volumeUp':115,'volumeDown':114,'back':158}
+    if line in keys:
+        yield f'K {keys[line]} 1',.16
+        yield f'K {keys[line]} 0',.04
+        return
+    if line=='lift':
+        yield 'U 0',0
+        return
+    if line.startswith('point '):
+        _,xs,ys=line.split()
+        x,y=int(xs),int(ys)
+        if 0<=x<=32767 and 0<=y<=32767:
+            yield f'T 0 {x*(width-1)//32767} {y*(height-1)//32767}',0
+        return
+    if line.startswith('key '):
+        _,code,state=line.split()
+        if 1<=int(code)<=248 and state in ('0','1'):
+            yield f'K {int(code)} {state}',0
+        return
+    holding=line=='recent'
+    if line in ('home','recent'):
+        line='drag 16384 32650 16384 17800 220'
+    parts=line.split()
+    if len(parts)==3 and parts[0]=='tap':
+        a,b=map(int,parts[1:])
+        x,y=a,b
+        duration=.13
+        n=2
+    elif len(parts)==6 and parts[0]=='drag':
+        a,b,x,y,t=map(int,parts[1:])
+        duration=min(.8,max(.1,t/1000))
+        n=max(4,round(duration*50))
+    else:return
+    if min(a,b,x,y)<0 or max(a,b,x,y)>32767:return
+    for i in range(n+1):
+        xx=((n-i)*a+i*x)*(width-1)//(32767*n)
+        yy=((n-i)*b+i*y)*(height-1)//(32767*n)
+        yield f'T 0 {xx} {yy}',(.52 if holding and i==n else duration/n)
+    yield 'U 0',.02
+
+
+def session(base,runtime,assets,*,test_monitor=False):
+    base=Path(base).resolve()
+    runtime=Path(runtime).resolve()
+    os.environ['PATH']='/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
+    if not shutil.which('qemu-system-aarch64'):
+        raise RuntimeError('未找到 QEMU，请先安装 Homebrew 的 qemu 软件包')
+    width,height,_=display_for(base.name)
+    ram=int(os.getenv('MACMONY_RAM','4096'))
+    cores=int(os.getenv('MACMONY_CPUS','2'))
+    with (base/'.vm-lock').open('a+b') as lock,tempfile.TemporaryDirectory(prefix='macmony-',dir='/tmp') as tmp:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError('该设备已有虚拟机正在运行') from exc
+        make_disk(runtime/'data.sparse',base/'compat-data.img')
+        work=Path(tmp)
+        (work/'initrd').write_bytes(initrd(assets,base.name))
+        args=command(base,runtime,work,ram,cores,os.getenv('MACMONY_NETWORK')=='1')
+        if test_monitor:
+            args.extend(['-qmp',f'unix:{work}/monitor,server=on,wait=off'])
+            print('Diagnostic directory',tmp,flush=True)
+        print('正在启动 HarmonyOS · 兼容运行时',flush=True)
+        with (base/'harmony.log').open('wb') as log:
+            vm=subprocess.Popen(args,start_new_session=True,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
+            stopping=threading.Event()
+            previous=signal.signal(signal.SIGTERM,lambda *_:stopping.set())
+            try:
+                for _ in range(200):
+                    if vm.poll() is not None or stopping.is_set():break
+                    if (work/'ctl').exists() and (work/'display.sock').exists():break
+                    time.sleep(.05)
+                if stopping.is_set():return 0
+                if vm.poll() is not None or not (work/'ctl').exists():
+                    raise RuntimeError('虚拟机启动失败，请检查设备目录下的 harmony.log')
+                with socket.socket(socket.AF_UNIX) as channel:
+                    channel.connect(str(work/'ctl'))
+                    print('@screen '+str(work/'display.sock'),flush=True)
+                    def send(data):
+                        channel.sendall((data+'\n').encode())
+                    def inputs():
+                        try:
+                            pending=b''
+                            while not stopping.is_set():
+                                data=os.read(0,512)
+                                if not data:
+                                    if not test_monitor:stopping.set()
+                                    return
+                                lines=(pending+data).split(b'\n')
+                                pending=lines.pop()
+                                if len(pending)>64:return
+                                for line in lines:
+                                    for payload,delay in gesture(line.decode('ascii'),width,height):
+                                        send(payload)
+                                        if delay:time.sleep(delay)
+                        except (OSError,ValueError):return
+                    started=threading.Event()
+                    def events():
+                        with channel.makefile('rb') as stream:
+                            for raw in stream:
+                                if raw.startswith(b'film'):continue
+                                line=raw[:512].decode(errors='replace').strip()
+                                if line.startswith(('pointer ready','state ','error ','apps ','again ','frames ','asleep ','reveal','hello ')):
+                                    print('@guest '+line,flush=True)
+                                if line=='state running':
+                                    started.set()
+                                    if base.name=='pc':send('M 0 1 0')
+                                if line.startswith('hello '):
+                                    send('N '+str(int(time.time()*1000)))
+                                    print('@controls ready',flush=True)
+                    for job in (events,inputs):threading.Thread(target=job,daemon=True).start()
+                    deadline=time.monotonic()+150
+                    while vm.poll() is None and not stopping.wait(1):
+                        if deadline and time.monotonic()>deadline and not started.is_set():
+                            print('@guest stalled',flush=True)
+                            deadline=None
+                    if stopping.is_set() and vm.poll() is None:
+                        try:
+                            send('OFF')
+                            vm.wait(15)
+                        except (OSError,subprocess.TimeoutExpired):pass
+            finally:
+                signal.signal(signal.SIGTERM,previous)
+                if vm.poll() is None:vm.terminate()
+                vm.wait()
+        return 0 if stopping.is_set() else vm.returncode
+
+
+def ensure_runtime(home):
+    """Install a versioned external guest alongside, not inside, device data."""
+    root=home/'runtimes'
+    root.mkdir(exist_ok=True,parents=True)
+    dest=root/f'iDroidmony-{VERSION}-mm1'
+    with (root/'.lock').open('a+b') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        if not dest.exists():
+            print('正在获取 iDroidmony 的 Linux 运行组件（约 81 MB）…',flush=True)
+            archive=root/f'iDroidmony-{VERSION}.ipa'
+            subprocess.run(['/usr/bin/curl','-q','-fsSL','--proto','=https','--proto-redir','=https',
+                            '--connect-timeout','20','--retry','3','--max-filesize','81449692',
+                            '-o',archive,URL],check=True)
+            install(archive,dest)
+            archive.unlink()
+        if (dest/'source-revision').read_text().strip()!=SOURCE:
+            raise RuntimeError('运行组件版本不符')
+        for name,expected in FILES.items():
+            component=dest/name
+            if (not component.is_file() or component.stat().st_size>384<<20
+                or hashlib.sha256(component.read_bytes()).hexdigest()!=expected):
+                raise ValueError('运行组件校验失败，请移走 runtimes 内对应的运行目录后重试')
+        return dest

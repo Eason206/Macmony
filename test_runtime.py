@@ -177,3 +177,202 @@ class TransferRateTests(unittest.TestCase):
             m.active.clear()
             self.assertEqual(m.sample(t+4),(3000,250))
             self.assertEqual(m.sample(t+16),(3000,0))
+
+
+class ButtonTests(unittest.TestCase):
+    def test_recovery_actions(self):
+        from unittest.mock import patch
+        import controls
+        with patch.object(controls,'exchange') as sent,patch.object(controls.time,'sleep'):
+            for name,key in [('volumeDown','volumedown'),('volumeUp','volumeup'),('power','power')]:
+                controls.dispatch(None,name,True)
+                sent.assert_called_with(None,'send-key',{'keys':[{'type':'qcode','data':key}],'hold-time':180})
+            for name in ('home','recent','quit','reset','tap -1 10','tap 10 32768'):
+                with self.assertRaises(ValueError):
+                    controls.dispatch(None,name,True)
+            self.assertEqual(sent.call_count,3)
+            controls.dispatch(None,'tap 32767 0',True)
+            self.assertEqual(sent.call_count,6)
+            self.assertEqual(sent.call_args.args[2]['events'][0]['data']['down'],False)
+
+    def test_normal_keys(self):
+        from unittest.mock import patch
+        import controls
+        with patch.object(controls,'exchange') as sent,patch.object(controls.time,'sleep'):
+            for name,keys in [('recent',['alt','tab']),('home',['ac_home']),('back',['ac_back'])]:
+                controls.dispatch(None,name,False)
+                self.assertEqual([k['data'] for k in sent.call_args.args[2]['keys']],keys)
+
+    def test_guest_rejects_invalid_memory(self):
+        from unittest.mock import patch
+        from pathlib import Path
+        import os
+        import linuxvm
+        with patch.dict(os.environ,{'MACMONY_RAM':'256'}), patch('shutil.which',return_value='/test'):
+            with self.assertRaisesRegex(ValueError,'配置'):
+                linuxvm.launch(Path('phone'),Path('.'),Path(__file__))
+
+    def test_vm_lock(self):
+        import linuxvm, fcntl
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as root:
+            with (Path(root)/'.vm-lock').open('a+b') as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                with self.assertRaisesRegex(RuntimeError,'已有虚拟机'):
+                    linuxvm.run(root,'.',__file__)
+
+
+class HuaweiGuestTests(unittest.TestCase):
+    def test_sparse_disk_atomicity(self):
+        import struct, zlib, tempfile
+        from pathlib import Path
+        from harmony_guest import make_disk
+        with tempfile.TemporaryDirectory() as tmp:
+            disk=Path(tmp)/'disk'
+            template=Path(tmp)/'sparse'
+            header=struct.pack('<4sIQ',b'DMSP',1,2**30)
+            data=struct.pack('<QQ',4096,4)+b'test'
+            def write(blob):
+                c=zlib.compressobj(wbits=-15)
+                template.write_bytes(c.compress(blob)+c.flush())
+            write(header+data+data)
+            with self.assertRaises(ValueError):
+                make_disk(template,disk)
+            self.assertFalse(disk.exists())
+            write(header+data)
+            make_disk(template,disk)
+            template.unlink()
+            make_disk(template,disk)
+            with disk.open('rb') as f:
+                f.seek(4096)
+                self.assertEqual(f.read(4),b'test')
+
+    def test_channel_is_not_a_shell(self):
+        from harmony_guest import gesture
+        for bad in ('X 1 id','C 1 ls','H','U 3','key 3 1\nH','tap -1 4'):
+            try:
+                self.assertEqual(list(gesture(bad,720,1620)),[])
+            except ValueError:
+                pass
+        self.assertEqual(list(gesture('point 32767 0',1440,960)),[('T 0 1439 0',0)])
+        self.assertEqual(list(gesture('key 30 1',1440,960)),[('K 30 1',0)])
+
+    def test_only_writable_disk_is_guest_data(self):
+        import tempfile
+        from pathlib import Path
+        from harmony_guest import command,DISKS
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)/'pc'
+            base.mkdir()
+            for n in DISKS:
+                (base/(n+'.img')).touch()
+            (base/'guest.erofs').touch()
+            (base/'compat-data.img').touch()
+            args=command(base,base,base,4096,4)
+            disks=[args[i+1] for i,s in enumerate(args) if s=='-drive']
+            self.assertEqual(len(disks),7)
+            self.assertEqual(sum('readonly=on' in d for d in disks),6)
+            self.assertIn('id=data,',next(d for d in disks if 'readonly=on' not in d))
+            self.assertTrue(all('hostfwd' not in str(a) for a in args))
+
+    def test_firmware_profiles(self):
+        import tempfile
+        from pathlib import Path
+        from harmony_guest import command, DISKS
+        with tempfile.TemporaryDirectory() as tmp:
+            for name,model,size,dpi in (('phone','HBN-AL10','720x1620',320),('pc','HAD-W24','1440x960',160)):
+                base=Path(tmp)/name
+                base.mkdir()
+                for file in [*(n+'.img' for n in DISKS),'guest.erofs','compat-data.img']:
+                    (base/file).touch()
+                args=command(base,base,base,4096,4)
+                config=args[args.index('-append')+1].split()
+                self.assertIn('drmy.device.model='+model,config)
+                self.assertIn('drmy.dpi='+str(dpi),config)
+                self.assertIn('drmy.hz=60',config)
+                self.assertIn('drmy.para=persist.rosen.disableddgr.enabled=1',config)
+                w,h=size.split('x')
+                self.assertIn(f'virtio-gpu-pci,xres={w},yres={h}',args)
+                self.assertIn('user,id=nic,restrict=on',args)
+                self.assertIn('user,id=nic,restrict=off',command(base,base,base,4096,4,True))
+                self.assertEqual(args[args.index('-vnc')+1],f'unix:{base}/display.sock')
+
+    def test_reject_corrupted_runtime(self):
+        import tempfile
+        from pathlib import Path
+        import harmony_guest as h
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp)
+            package=home/'invalid.ipa'
+            package.write_bytes(b'bad package')
+            folder=home/'runtimes'/f'iDroidmony-{h.VERSION}-mm1'
+            with self.assertRaisesRegex(ValueError,'SHA-256'):
+                h.install(package,folder)
+            self.assertFalse(folder.exists())
+            folder.mkdir(parents=True)
+            (folder/'source-revision').write_text(h.SOURCE)
+            (folder/'kernel').write_bytes(b'broken')
+            with self.assertRaisesRegex(ValueError,'校验失败'):
+                h.ensure_runtime(home)
+
+
+class DownloadQueueTests(unittest.TestCase):
+    def test_ordered_commit(self):
+        from download import ordered_ranges
+        from threading import Event
+        ready=Event()
+        def load(n):
+            if n==0:
+                self.assertTrue(ready.wait(2))
+            if n==1:
+                ready.set()
+            return n
+        self.assertEqual(list(ordered_ranges(load,range(23),3)),list(range(23)))
+
+    def test_abort_at_first_bad_range(self):
+        from download import ordered_ranges
+        def load(n):
+            if n==2:
+                raise IOError('failed')
+            return n
+        saved=[]
+        with self.assertRaisesRegex(IOError,'failed'):
+            for n in ordered_ranges(load,range(10),3):
+                saved.append(n)
+        self.assertEqual(saved,[0,1])
+
+
+    def test_lite_phone_keeps_geometry(self):
+        import os
+        from unittest.mock import patch
+        from harmony_guest import display_for, DISPLAY
+        with patch.dict(os.environ,{'MACMONY_LITE':'1'}):
+            self.assertEqual(display_for('pc'),DISPLAY['pc'])
+            w,h,dpi=display_for('phone')
+            self.assertEqual((w,h,dpi),(480,1080,213))
+            self.assertEqual(w*9,h*4)
+
+
+class DesktopModeTests(unittest.TestCase):
+    def test_desktop_geometry(self):
+        from harmony_guest import desktop_mode, DISPLAY
+        for raw in ('','0x0','-50x720','not a mode','12x12x12','99999x400'):
+            self.assertEqual(desktop_mode(raw),DISPLAY['pc'])
+        for w,h in [(1470,923),(1440,900),(1920,1080),(2560,1080),(3840,2160),(1200,1920),(1440,960)]:
+            x,y,dpi=desktop_mode(f'{w}x{h}')
+            self.assertLess(abs((x/y)/(w/h)-1),0.004)
+            self.assertLessEqual(x,1920)
+            self.assertLessEqual(y,1200)
+            self.assertEqual((x%16,y%2),(0,0))
+            self.assertTrue(100<=dpi<=280)
+
+    def test_modes_and_mouse(self):
+        from harmony_guest import desktop_mode, gesture
+        modes=[desktop_mode('1470x923',m) for m in ('lite','balanced','sharp')]
+        self.assertLess(modes[0][0],modes[1][0])
+        self.assertLess(modes[1][0],modes[2][0])
+        for line in ['mouse 0 9 -5','mouse 1 0 1','mouse 1 0 0','mouse 2 -1 0']:
+            self.assertEqual(list(gesture(line,1920,1200)),[('M '+line[6:],0)])
+        for line in ['mouse 0 8000 1','mouse 1 3 1','mouse 2 60 0','mouse 3 1 1']:
+            self.assertFalse(list(gesture(line,1920,1200)))

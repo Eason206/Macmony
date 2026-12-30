@@ -13,6 +13,28 @@ import zipfile
 from firmware import Remote
 
 CHUNK = 4 << 20
+CONNECTIONS = 4
+
+
+def ordered_ranges(read, starts, connections=CONNECTIONS):
+    """Keep a bounded set of ranges in flight, always commit in byte order."""
+    starts = iter(starts)
+    with concurrent.futures.ThreadPoolExecutor(connections) as pool:
+        pending = deque()
+        def submit():
+            offset = next(starts, None)
+            if offset is not None:
+                pending.append(pool.submit(read, offset))
+        for _ in range(connections):
+            submit()
+        try:
+            while pending:
+                data = pending.popleft().result()
+                submit()
+                yield data
+        finally:
+            for job in pending:
+                job.cancel()
 
 
 class TransferMeter:
@@ -62,7 +84,7 @@ def transfer(folder, remote, limit):
     dest = folder / f'{remote.size}.zip'
     if dest.exists() and dest.stat().st_size == remote.size and zipfile.is_zipfile(dest):
         return dest
-    partial = dest.with_suffix('.partial')
+    partial = folder / (str(remote.size)+'.partial')
     if partial.exists() and partial.stat().st_size > remote.size:
         raise ValueError('下载缓存与版本不符')
     def read(start):
@@ -82,8 +104,8 @@ def transfer(folder, remote, limit):
             segment = Path(tmp)/'data'
             with meter.lock:
                 meter.active[start] = segment
-            subprocess.run(['/usr/bin/curl','-q','-fsS','--retry','0',
-                '--connect-timeout','12','--max-time','420','--max-filesize',str(count),
+            subprocess.run(['/usr/bin/curl','-q','-fsSL','--proto','=https','--proto-redir','=https','--retry','0',
+                '--connect-timeout','12','--max-time','420','--speed-limit','8192','--speed-time','45','--max-filesize',str(count),
                 '-D',str(headers),'-o',str(segment),'-r',f'{start}-{end}',remote.url],check=True)
             data = segment.read_bytes()
             expected = f'content-range: bytes {start}-{end}/{remote.size}'
@@ -102,14 +124,13 @@ def transfer(folder, remote, limit):
         thread=threading.Thread(target=meter.report,daemon=True)
         thread.start()
         try:
-            with concurrent.futures.ThreadPoolExecutor(4) as pool:
-                for batch in range(start, min(limit or remote.size,remote.size), 4*CHUNK):
-                    for data in pool.map(read, range(batch,min(batch+4*CHUNK,remote.size),CHUNK)):
-                        if os.fstat(out.fileno()).st_size != out.tell():
-                            raise IOError('缓存被其他进程修改，已停止写入')
-                        out.write(data)
-                        out.flush()
-                        os.fsync(out.fileno())
+            starts = range(start, min(limit or remote.size,remote.size), CHUNK)
+            for data in ordered_ranges(read, starts):
+                if os.fstat(out.fileno()).st_size != out.tell():
+                    raise IOError('缓存被其他进程修改，已停止写入')
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())
         finally:
             meter.stop.set()
             thread.join()

@@ -11,3 +11,9 @@ __pycache__/
 *.cpio
 *.partial
 *.dtb
+
+*.ipa
+*.apk
+*.erofs
+*.sparse
+*.part

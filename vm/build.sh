@@ -13,4 +13,7 @@ if [ -z "$ndk" ]; then
 fi
 cc="$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android30-clang"
 test -x "$cc" || { echo 'Please set ANDROID_NDK_HOME to an installed Android NDK' >&2; exit 1; }
-"$cc" -nostdlib -ffreestanding -fno-stack-protector -static -Oz -Wl,--gc-sections -s vm/modeset.c -o build/modeset
+clang --target=aarch64-none-elf -c vm/dispatch.S -o build/dispatch.o
+ld.lld -static -o build/dispatch build/dispatch.o
+"$cc" -std=c++17 -fPIC -fvisibility=hidden -fno-exceptions -fno-rtti -fno-sized-deallocation -fno-stack-protector -fno-threadsafe-statics -Oz -c vm/input.cpp -o build/input.o
+ld.lld -shared -soname libmacmony.so -o build/libmacmony.so build/input.o

@@ -1,4 +1,5 @@
 import SwiftUI
+import Vision
 import UniformTypeIdentifiers
 
 @main struct Macmony: App {
@@ -13,20 +14,155 @@ let assets = Bundle.main.resourceURL!
 
 final class Session: ObservableObject {
     let device:String
-    init(_ device:String){ self.device=device }
+    init(_ device:String){
+        self.device=device
+        let prefs=UserDefaults.standard
+        quality=prefs.string(forKey:device+".quality") ?? "balanced"
+        lite=prefs.object(forKey:device+".lite") as? Bool ?? true
+        network=prefs.bool(forKey:device+".network")
+        cpus=prefs.integer(forKey:device+".cpus")
+        memory=prefs.integer(forKey:device+".memory")
+        if ![2,4,6,8].contains(cpus){ cpus=Self.defaultCores(for:device) }
+        if ![3072,4096,6144,8192].contains(memory){ memory=4096 }
+    }
+    static func defaultCores(for device:String)->Int { 2 }
+    @Published var quality="balanced"
+    @Published var mouseAvailable=false
+    @Published var desktopReady=false
+    @Published var lite=true
+    @Published var network=false
+    @Published private(set) var sessionNetwork=false
+    @Published var cpus=2
+    @Published var memory=4096
+    @Published var controlsReady=false
+    @Published var guestKeys=false
+    @Published var feedback=""
+    private var findingBack=false
+    private var controlPipe:Pipe?
+    var acceptsInput:Bool { controlsReady && (action != "preview" || guestKeys) }
+    func saveSettings(_ cpu:Int,_ ram:Int,_ online:Bool,_ low:Bool,_ mode:String) {
+        quality=mode
+        UserDefaults.standard.set(mode,forKey:device+".quality")
+        lite=low
+        UserDefaults.standard.set(low,forKey:device+".lite")
+        network=online
+        UserDefaults.standard.set(online,forKey:device+".network")
+        cpus=cpu; memory=ram
+        UserDefaults.standard.set(cpu,forKey:device+".cpus")
+        UserDefaults.standard.set(ram,forKey:device+".memory")
+    }
+    private func hint(_ text:String) {
+        feedback=text
+        DispatchQueue.main.asyncAfter(deadline:.now()+3) { if self.feedback==text { self.feedback="" } }
+    }
+    private var inputSent=false
+    private var firstSetup=false
+    private var retryAfterShutdown=false
+    private var retryUsed=false
+    func send(_ command:String) {
+        guard acceptsInput, let pipe=controlPipe,process?.isRunning==true else {return}
+        inputSent=true
+        do { try pipe.fileHandleForWriting.write(contentsOf:Data((command+"\n").utf8)) }
+        catch { hint("按键通道已断开") }
+    }
+    func tap(_ x:CGFloat,_ y:CGFloat) {
+        guard x>=0,y>=0,x<=1,y<=1 else {return}
+        send("tap \(Int(x*32767)) \(Int(y*32767))")
+    }
+    func back() {
+        guard action=="preview" else {send("back");return}
+        // Recovery ignores KEY_BACK. Find its actual, labelled Return button.
+        // Refuse to guess a location next to the wipe and shutdown controls.
+        guard let image=screen,!findingBack else {return}
+        findingBack=true
+        feedback="正在查找返回按钮…"
+        DispatchQueue.global(qos:.userInitiated).async {
+            let request=VNRecognizeTextRequest()
+            request.recognitionLanguages=["zh-Hans","en-US"]
+            request.usesLanguageCorrection=false
+            request.recognitionLevel = .accurate
+            request.regionOfInterest=CGRect(x:0.1,y:0,width:0.8,height:0.35)
+            let handler=VNImageRequestHandler(cgImage:image)
+            try? handler.perform([request])
+            let boxes=(request.results ?? []).filter { item in
+                guard let match=item.topCandidates(1).first,match.confidence>=0.7 else {return false}
+                return ["返回","back"].contains(match.string.lowercased().replacingOccurrences(of:" ",with:""))
+            }
+            DispatchQueue.main.async {
+                self.findingBack=false
+                guard self.screen === image,self.action=="preview",boxes.count==1,let box=boxes.first?.boundingBox else {
+                    self.hint("当前页未识别到返回按钮");return
+                }
+                self.feedback=""
+                self.tap(box.midX,1-box.midY)
+            }
+        }
+    }
     @Published var screen:CGImage?
     @Published var displaying=false
+    private var displayStarted:Date?
+    private var waitingForFrame:Bool {
+        guard let start=displayStarted,action != "preview" else {return false}
+        return Date().timeIntervalSince(start)>55 && !hasPixels
+    }
+    private var hasPixels=false
+    @Published var waitingForDisplay=false
+    private var blackSince:TimeInterval?
+    private func trackScreen(_ visible:Bool,task:Process) {
+        guard pc,action != "preview" else {return}
+        if visible {
+            blackSince=nil
+            if waitingForDisplay {waitingForDisplay=false}
+        } else if blackSince==nil {
+            let since=ProcessInfo.processInfo.systemUptime
+            blackSince=since
+            DispatchQueue.main.asyncAfter(deadline:.now()+3) {
+                guard self.process === task,self.blackSince==since,!self.status.hasPrefix("已息屏") else {return}
+                self.waitingForDisplay=true
+                if self.hasPixels {self.status="正在等待系统输出画面…"}
+            }
+        }
+    }
+    func swipe(from:CGPoint,to:CGPoint,duration:Double) {
+        func coord(_ point:CGPoint)->String {
+            let x=Int(min(1,max(0,point.x))*32767)
+            let y=Int(min(1,max(0,point.y))*32767)
+            return "\(x) \(y)"
+        }
+        send("drag \(coord(from)) \(coord(to)) \(Int(duration*1000))")
+    }
     private func connectDisplay(_ path:String, task:Process) {
-        guard !pc, !displaying, path.hasPrefix("/tmp/macmony-"), path.hasSuffix("/display.sock"),
+        guard !displaying, path.hasPrefix("/tmp/macmony-"), path.hasSuffix("/display.sock"),
               !path.contains("..") else {return}
         displaying=true
+        displayStarted=Date()
+        hasPixels=false
+        waitingForDisplay=pc && action != "preview"
+        blackSince=nil
+        DispatchQueue.main.asyncAfter(deadline:.now()+56) {
+            if self.process === task && self.waitingForFrame {
+                self.status="正在等待 HarmonyOS 图形服务…"
+            }
+        }
         status="等待虚拟机画面…"
+        let normal=action != "preview"
         DispatchQueue.global(qos:.userInitiated).async {
             do {
-                let connection=try LocalDisplay(path:path)
-                try connection.receive { image in
+                let connection=try LocalDisplay(path:path,harmonyScanout:normal)
+                // Only one frame may wait on the UI. QEMU coalesces dirty regions
+                // until the next incremental request, including the final frame.
+                let available=DispatchSemaphore(value:1)
+                try connection.receive { image,visible in
+                    available.wait()
                     DispatchQueue.main.async {
-                        if self.process === task { self.screen=image }
+                        defer {available.signal()}
+                        guard self.process === task else {return}
+                        if !self.hasPixels && visible {
+                            self.hasPixels=true
+                            if self.action != "preview" {self.status="已收到系统画面"}
+                        }
+                        self.trackScreen(visible,task:task)
+                        self.screen=image
                     }
                 }
             } catch {
@@ -50,7 +186,47 @@ final class Session: ObservableObject {
     @Published var status = ""
     @Published var progress: Double?
     var process: Process?
-    var running:Bool { !action.isEmpty }
+    @Published private(set) var backgroundDownload=false
+    private var samples=[(time:TimeInterval,bytes:Double)]()
+    private var installingSince:TimeInterval?
+    var running:Bool { !action.isEmpty || backgroundDownload }
+    // Show transfers owned by another worker without opening a second writer.
+    func refreshTransfer() {
+        guard action.isEmpty else {return}
+        let now=ProcessInfo.processInfo.systemUptime
+        let fd=open(base.appendingPathComponent("downloads/.lock").path,O_RDONLY)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        let locked=flock(fd,LOCK_SH|LOCK_NB) != 0 && errno==EWOULDBLOCK
+        if !locked {
+            guard backgroundDownload else {return}
+            if cached && !installed {
+                if installingSince==nil {installingSince=now}
+                if now-(installingSince ?? now)<180 {
+                    if progress != nil {progress=nil;status="正在等待后台安装完成…"}
+                    return
+                }
+            }
+            installingSince=nil
+            backgroundDownload=false
+            samples.removeAll()
+            progress=nil
+            rate = -1
+            status=installed ? "安装完成" : (cached ? "已下载" : "下载已暂停")
+            return
+        }
+        if !backgroundDownload {backgroundDownload=true}
+        let fraction=partial
+        let bytes=fraction*Double(size)
+        if let last=samples.last,bytes<last.bytes {samples.removeAll()}
+        samples.append((now,bytes))
+        while samples.count>1,now-samples[1].time>=60 { samples.removeFirst() }
+        if let first=samples.first,now>first.time,bytes>first.bytes || now-first.time>=60 {
+            rate=(bytes-first.bytes)/(now-first.time)
+        }
+        progress=fraction
+        status=String(format:"后台下载  %.2f / %.2f GB",bytes/1e9,Double(size)/1e9)
+    }
     var pc:Bool { device == "pc" }
     var base:URL { home.appendingPathComponent("devices/\(device)") }
     var model:String { pc ? "MateBook Pro" : "Pura 70 Pro+" }
@@ -66,8 +242,9 @@ final class Session: ObservableObject {
         return Double(bytes)/Double(size)
     }
     func exists(_ name:String)->Bool { FileManager.default.fileExists(atPath:base.appendingPathComponent(name).path) }
-    func start(_ mode:String, command:String="", zip:URL?=nil) {
+    func start(_ mode:String, command:String="", zip:URL?=nil, retry:Bool=false) {
         guard !running else { return }
+        firstSetup=false;inputSent=false;retryUsed=retry;retryAfterShutdown=false
         let task = Process()
         task.executableURL = assets.appendingPathComponent("worker/worker")
         task.currentDirectoryURL = home
@@ -87,7 +264,24 @@ final class Session: ObservableObject {
         let pipe = Pipe()
         task.standardOutput = pipe
         task.standardError = pipe
-        task.standardInput = FileHandle.nullDevice
+        var environment=ProcessInfo.processInfo.environment
+        environment["MACMONY_CPUS"]=String(cpus)
+        environment["MACMONY_RAM"]=String(memory)
+        mouseAvailable=false;desktopReady=false
+        environment["MACMONY_QUALITY"]=quality
+        sessionNetwork = network && ["install","boot"].contains(mode)
+        environment["MACMONY_LITE"]=lite && !pc ? "1":"0"
+        environment["MACMONY_NETWORK"]=sessionNetwork ? "1":"0"
+        if pc, let screen = (NSApp.mainWindow ?? NSApp.keyWindow)?.screen ?? NSScreen.main {
+            let size=screen.frame.size
+            let usableHeight=size.height-screen.safeAreaInsets.top
+            environment["MACMONY_DESKTOP"]="\(Int(size.width))x\(Int(usableHeight))"
+        }
+        task.environment=environment
+        controlsReady=false; guestKeys=false; feedback=""
+        let input=Pipe()
+        task.standardInput=input
+        controlPipe=input
         do {
             try FileManager.default.createDirectory(at:home,withIntermediateDirectories:true)
             try task.run()
@@ -116,10 +310,55 @@ final class Session: ObservableObject {
                             self.status=String(format:"正在下载   %.2f / %.2f GB",n/1e9,total/1e9)
                         } else if line.hasPrefix("@screen ") {
                             self.connectDisplay(String(line.dropFirst(8)),task:task)
-                        } else if line.contains("recovery snapshot presented") {
-                            self.status="已显示恢复首帧（静态预览）"
+                        } else if line.hasPrefix("@guest ") {
+                            let phase = String(line.dropFirst(7))
+                            if phase=="pointer ready" {self.mouseAvailable=true}
+                            if phase=="state preparing" {self.status="正在挂载华为固件…"}
+                            if phase=="state starting" {self.status="正在启动 HarmonyOS…"}
+                            if phase=="state running" {
+                                self.desktopReady=true
+                                self.status="HarmonyOS · "+self.model
+                                // A fresh PC installation can leave the display black after
+                                // bootanimation exits. Retry only an untouched first boot.
+                                if self.pc && self.firstSetup && !self.retryUsed {
+                                    DispatchQueue.main.asyncAfter(deadline:.now()+40) {
+                                        guard self.process === task,task.isRunning,self.controlsReady,
+                                              self.waitingForDisplay,!self.inputSent,
+                                              let since=self.blackSince,
+                                              ProcessInfo.processInfo.systemUptime-since>30 else {return}
+                                        self.stop()
+                                        self.retryAfterShutdown=true
+                                        self.status="首次开机未出画面，正在重启电脑…"
+                                    }
+                                }
+                            }
+                            if phase=="asleep 1" {self.waitingForDisplay=false; self.status="已息屏 · 按电源键唤醒"}
+                            if phase=="reveal" {self.status="首次设置还未显示，正在等待系统响应…"}
+                            if phase=="stalled" {self.status="启动时间较长，可停止后重试或调整处理器核心数"}
+                            if phase=="asleep 0" && self.status.hasPrefix("已息屏") {self.status="HarmonyOS · "+self.model}
+                            if phase=="state stopping" {self.status="正在关闭系统…"}
+                            if phase.hasPrefix("error ") {self.status=String(phase.dropFirst(6))}
+                            if phase.hasPrefix("again ") {self.status="系统正在重试，请查看日志"}
+                            if parts.count==4 && parts[1]=="apps" {
+                                if parts[2]=="0" { self.firstSetup=true }
+                                self.status="正在准备系统应用 · 已安装 "+String(parts[2])+" 个"
+                            }
+                        } else if line=="@controls ready" {
+                            self.controlsReady=true
+                        } else if line.hasPrefix("@controls error") {
+                            self.controlsReady=false
+                            self.hint("按键通道不可用")
+                        } else if line.hasPrefix("@inputError") {
+                            self.hint(String(line.dropFirst(12)))
+                        } else if line.contains("Macmony: keyboard connected") {
+                            self.guestKeys=true
+                            self.status="系统恢复 · 音量键选择，电源键确认"
+                        } else if line.contains("Macmony: live display connected") {
+                            self.status="正在连接虚拟键盘…"
+                        } else if line.contains("Macmony: no Virtio keyboard") {
+                            self.status="未找到虚拟键盘，请检查内核的 Virtio Input 支持"
                         } else if line.contains("SAMGR: insert SA:") && self.action != "preview" {
-                            self.status="鸿蒙服务注册中，等待图形输出"
+                            if !self.waitingForFrame && !self.hasPixels {self.status="鸿蒙服务注册中，等待图形输出"}
                         } else if line.contains("ProcessCriticalProcessFault") {
                             self.status="关键服务退出，请查看运行日志"
                         } else if line.contains("Macmony: entering /bin/init") {
@@ -139,15 +378,29 @@ final class Session: ObservableObject {
                 else if task.terminationStatus != 0 {
                     self.status = String(self.log.split(separator:"\n").last ?? "操作失败")
                 } else { self.status = mode == "prepare" ? "恢复环境已就绪" : (mode=="run" ? "执行完成":"虚拟机已停止") }
+                self.controlPipe=nil
+                self.controlsReady=false
+                self.guestKeys=false
                 self.displaying=false
                 self.screen=nil
                 self.process=nil
                 self.action=""
                 self.progress=nil
+                if self.retryAfterShutdown && task.terminationStatus==0 {
+                    self.start("boot",retry:true)
+                }
             }
         }
     }
-    func stop(){ if let p=process,p.isRunning { p.terminate() } }
+    func stop(){
+        retryAfterShutdown=false
+        guard let task=process,task.isRunning else {return}
+        if displaying {
+            controlsReady=false
+            status="正在关闭系统…"
+        }
+        task.terminate()
+    }
 }
 
 struct Hardware: View {
@@ -177,63 +430,100 @@ struct Launcher: View {
     @StateObject private var phone=Session("phone")
     @StateObject private var laptop=Session("pc")
     @AppStorage("selectedModel") private var selected="pc"
-    var s:Session { selected=="phone" ? phone : laptop }
+    var s:Session { selected=="pc" ? laptop : phone }
     func row(_ session:Session)->some View {
         HStack {
             Label(session.model,systemImage:session.pc ? "laptopcomputer":"iphone")
             Spacer()
             if let fraction=session.progress {
                 Text(String(format:"%.0f%%",fraction*100)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            } else if session.displaying {
+                Image(systemName:"circle.fill").font(.system(size:7)).foregroundStyle(.green).accessibilityLabel("运行中")
             } else if session.running {
                 ProgressView().controlSize(.small)
             }
         }.tag(session.device)
     }
     @State var keys=false
+    @State var settings=false
     @State var events=""
     @State var shell=false
     @State var logs=false
     @State var full=false
+    @State private var savedToolbar:NSToolbar?
+    @State private var originalBackground:NSColor?
+    @State private var originalTitle:NSWindow.TitleVisibility = .visible
+    @State private var transparentTitle=false
+    @State private var originallyFullSize=false
+    private func chromeFree(_ enabled:Bool) {
+        guard let w=window else {return}
+        if enabled {
+            if originalBackground==nil {
+                savedToolbar=w.toolbar
+                originalBackground=w.backgroundColor
+                originalTitle=w.titleVisibility
+                transparentTitle=w.titlebarAppearsTransparent
+                originallyFullSize=w.styleMask.contains(.fullSizeContentView)
+            }
+            w.backgroundColor = .black
+            w.titleVisibility = .hidden
+            w.titlebarAppearsTransparent=true
+            w.styleMask.insert(.fullSizeContentView)
+            w.toolbar=nil
+        } else if let color=originalBackground {
+            w.backgroundColor=color
+            w.titleVisibility=originalTitle
+            w.titlebarAppearsTransparent=transparentTitle
+            if !originallyFullSize { w.styleMask.remove(.fullSizeContentView) }
+            if w.toolbar==nil {w.toolbar=savedToolbar}
+            savedToolbar=nil
+            originalBackground=nil
+        }
+    }
+    @State private var autoFull=false
+    @State private var entering=false
+    @State private var savedColumns:NavigationSplitViewVisibility = .all
+    @State private var window:NSWindow?
+    private var showingPC:Bool { s.pc && laptop.displaying }
+    private func updateDesktop() {
+        guard let window,window.attachedSheet==nil,!entering else {return}
+        if showingPC && !window.styleMask.contains(.fullScreen) && !autoFull {
+            savedColumns=columns
+            entering=true
+            autoFull=true
+            window.toggleFullScreen(nil)
+        } else if !showingPC && autoFull && window.styleMask.contains(.fullScreen) {
+            window.toggleFullScreen(nil)
+        }
+    }
     @State var input=""
     @State var confirm=false
     @State var columns:NavigationSplitViewVisibility = .all
     @FocusState var typing:Bool
     var body: some View {
-        NavigationSplitView(columnVisibility:$columns) {
-            List(selection:Binding<String?>(get:{s.device},set:{ value in
-                if let d=value, d != s.device {
-                    selected=d; shell=false;logs=false;input=""
-                }
-            })) {
-                Section("设备") {
-                    row(laptop)
-                    row(phone)
-                }
-            }.listStyle(.sidebar).navigationTitle("Macmony")
-            .navigationSplitViewColumnWidth(min:180,ideal:205,max:250)
-            .safeAreaInset(edge:.bottom) {
-                Button {
-                    try? FileManager.default.createDirectory(at:home,withIntermediateDirectories:true)
-                    NSWorkspace.shared.open(home)
-                } label:{Label("设备文件",systemImage:"folder").frame(maxWidth:.infinity,alignment:.leading)}
-                .buttonStyle(.plain).foregroundStyle(.secondary).padding()
-            }
-        } detail:{
-            Group {
-                if s.displaying { PhoneDisplay(session:s) }
-                else if shell { terminal }
-                else { dashboard }
-            }.navigationTitle(s.model)
-            .toolbar {
-                if s.pc {
-                    Button { events=""; keys=true } label:{ Image(systemName:"keyboard") }.help("键盘映射测试")
-                }
-                Button { logs=true } label:{Image(systemName:"text.alignleft")}.help("查看日志")
-                Button { NSApp.keyWindow?.toggleFullScreen(nil) } label:{
-                    Image(systemName:full ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right")
-                }.help("切换全屏")
+        ZStack {
+            if full && showingPC {
+                ComputerDisplay(session:laptop,settings:$settings,full:true)
+                    .background(Color.black)
+                    .ignoresSafeArea()
+            } else {
+                navigation
             }
         }
+        .onChange(of:full && showingPC) { immersive in
+            DispatchQueue.main.async { chromeFree(full && showingPC) }
+        }
+        .toolbar(full && showingPC ? .hidden : .automatic, for: .windowToolbar)
+        .onAppear {
+            if selected != "pc" && selected != "phone" {selected="phone"}
+            phone.refreshTransfer()
+            laptop.refreshTransfer()
+        }
+        .onReceive(Timer.publish(every:3,on:.main,in:.common).autoconnect()) { _ in
+            phone.refreshTransfer()
+            laptop.refreshTransfer()
+        }
+        .sheet(isPresented:$settings){VMSettings(session:s)}
         .sheet(isPresented:$keys) {
             VStack(spacing:18) {
                 Image(systemName:"keyboard").font(.system(size:42)).foregroundStyle(.secondary)
@@ -254,18 +544,84 @@ struct Launcher: View {
             Button("取消",role:.cancel){}
             Button("继续"){ s.start("install") }
         } message:{
-            Text("将从华为服务器下载完整更新包，校验分区后尝试启动。请预留 \(s.pc ? 34:19) GB。当前运行时尚不能显示鸿蒙桌面。")
+            Text("将从华为服务器下载完整更新包，校验分区后尝试启动。请预留 \(s.pc ? 34:19) GB。首次启动还需约 81 MB 的 iDroidmony 运行组件。")
         }
-        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didEnterFullScreenNotification)){ _ in full=true;columns = .detailOnly }
-        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didExitFullScreenNotification)){ _ in full=false;columns = .all }
+        .background(LauncherWindow { w in
+            if window !== w {
+                window=w
+                full=w.styleMask.contains(.fullScreen)
+                updateDesktop()
+            }
+        })
+        .onChange(of:showingPC) { _ in updateDesktop() }
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didEndSheetNotification)) { note in
+            guard note.object as? NSWindow === window,showingPC,!full else {return}
+            DispatchQueue.main.async {updateDesktop()}
+        }
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didEnterFullScreenNotification)){ note in
+            guard note.object as? NSWindow === window else {return}
+            full=true;entering=false;columns = .detailOnly
+            if !showingPC && autoFull { DispatchQueue.main.async {updateDesktop()} }
+        }
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.willExitFullScreenNotification)){ note in
+            if note.object as? NSWindow === window {chromeFree(false)}
+        }
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didExitFullScreenNotification)){ note in
+            guard note.object as? NSWindow === window else {return}
+            full=false;entering=false
+            columns=autoFull ? savedColumns : .all
+            autoFull=false
+        }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){ _ in phone.stop();laptop.stop() }
+    }
+    private var navigation:some View {
+        NavigationSplitView(columnVisibility:$columns) {
+            List(selection:Binding<String?>(get:{s.device},set:{ value in
+                if let d=value, d != s.device {
+                    selected=d; shell=false;logs=false;input=""
+                }
+            })) {
+                Section("HarmonyOS 7") {
+                    row(laptop)
+                    row(phone)
+                }
+
+            }.listStyle(.sidebar).navigationTitle("Macmony")
+            .navigationSplitViewColumnWidth(min:180,ideal:205,max:250)
+            .safeAreaInset(edge:.bottom) {
+                Button {
+                    try? FileManager.default.createDirectory(at:home,withIntermediateDirectories:true)
+                    NSWorkspace.shared.open(home)
+                } label:{Label("设备文件",systemImage:"folder").frame(maxWidth:.infinity,alignment:.leading)}
+                .buttonStyle(.plain).foregroundStyle(.secondary).padding()
+            }
+        } detail:{
+            Group {
+                if s.displaying && s.pc {ComputerDisplay(session:s,settings:$settings,full:full)}
+                else if s.displaying {PhoneDisplay(session:s,settings:$settings)}
+                else if shell { terminal }
+                else { dashboard }
+            }.navigationTitle(s.model)
+            .toolbar {
+                if !s.displaying {
+                    Button {settings=true} label:{Image(systemName:"gearshape")}.help("虚拟机设置")
+                }
+                if s.pc && !s.displaying {
+                    Button { events=""; keys=true } label:{ Image(systemName:"keyboard") }.help("键盘映射测试")
+                }
+                Button { logs=true } label:{Image(systemName:"text.alignleft")}.help("查看日志")
+                Button { NSApp.keyWindow?.toggleFullScreen(nil) } label:{
+                    Image(systemName:full ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right")
+                }.help("切换全屏")
+            }
+        }
     }
     var dashboard:some View {
         ScrollView {
             VStack(spacing:12) {
                 Hardware(pc:s.pc)
                 Text(s.model).font(.system(size:27,weight:.semibold))
-                Text(s.pc ? "HarmonyOS 7.0.0.105   ·   HAD-W24" : "HarmonyOS 7.0.0.107   ·   HBN-AL").foregroundStyle(.secondary)
+                Text(s.pc ? "HarmonyOS 7.0.0.105   ·   HAD-W24" : "HarmonyOS 7.0.0.107   ·   HBN-AL10").foregroundStyle(.secondary)
                 VStack(spacing:0) {
                     HStack(spacing:12) {
                         Image(systemName:"internaldrive").font(.title2).foregroundStyle(.blue).frame(width:30)
@@ -275,7 +631,7 @@ struct Launcher: View {
                         }
                         Spacer()
                         if !s.running {
-                            if s.installed { Button("尝试启动"){s.start("boot")}.buttonStyle(.borderedProminent) }
+                            if s.installed { Button("启动 HarmonyOS"){s.start("boot")}.buttonStyle(.borderedProminent) }
                             else {
                                 Button(s.cached ? "安装并尝试启动" : (s.partial>0 ? "继续下载":"下载并安装")){confirm=true}.buttonStyle(.borderedProminent)
                                 Menu {
@@ -302,7 +658,7 @@ struct Launcher: View {
                                 if s.running && s.progress==nil { ProgressView().controlSize(.small) }
                                 Text(s.status.isEmpty ? String(format:"已下载 %.1f%%",s.partial*100):s.status).font(.callout).lineLimit(3)
                                 Spacer()
-                                if s.running { Button(s.progress==nil ? "停止":"暂停"){s.stop()} }
+                                if s.running && !s.backgroundDownload { Button(s.progress==nil ? "停止":"暂停"){s.stop()} }
                                 else if !s.log.isEmpty { Button("查看日志"){logs=true}.buttonStyle(.link) }
                             }
                         }.padding([.horizontal,.bottom],16)
@@ -317,7 +673,7 @@ struct Launcher: View {
                         Spacer()
                         if s.ready {
                             if s.hasImage {
-                                Button("预览恢复画面"){s.start("preview")}.disabled(!s.kernel)
+                                Button("启动系统恢复"){s.start("preview")}.disabled(!s.kernel)
                             } else {
                                 Button("测试 init"){s.start("probe")}
                             }
@@ -328,9 +684,11 @@ struct Launcher: View {
                 .overlay(RoundedRectangle(cornerRadius:13).stroke(.quaternary))
                 .padding(.top,12)
                 if !s.kernel {
-                    Text("虚拟机需要 QEMU、dtc、e2fsprogs 和兼容的 ARM64 Linux 内核。请将 Image 和匹配的驱动放入设备文件夹下的 kernel 目录。").foregroundStyle(.secondary)
+                    Text("只有「启动系统恢复」需要单独提供内核和 dtc。正常启动只需安装 QEMU。").foregroundStyle(.secondary)
                 }
-                Label("恢复预览只显示首帧。系统首次设置和桌面仍在适配中。",systemImage:"info.circle")
+                Label(s.network ? "虚拟机允许联网" : "虚拟机处于离线模式，可在设置中开启网络",systemImage:s.network ? "network":"wifi.slash")
+                    .font(.callout).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
+                Label("原版固件 · 使用 iDroidmony 兼容组件。首次开机需要准备系统应用。",systemImage:"info.circle")
                     .font(.callout).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
             }.frame(maxWidth:630).padding(32).frame(maxWidth:.infinity)
         }.background(Color(nsColor:.windowBackgroundColor))
@@ -356,5 +714,13 @@ struct Launcher: View {
             TextField("输入单条命令，每次执行会新建进程",text:$input).focused($typing).textFieldStyle(.roundedBorder).controlSize(.large)
                 .onSubmit { if !input.isEmpty && !s.running {s.start("run",command:input);input=""} }
         }.padding()
+    }
+}
+
+private struct LauncherWindow:NSViewRepresentable {
+    let found:(NSWindow)->Void
+    func makeNSView(context:Context)->NSView {NSView()}
+    func updateNSView(_ view:NSView,context:Context) {
+        DispatchQueue.main.async {if let window=view.window {found(window)}}
     }
 }
