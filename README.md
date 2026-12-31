@@ -1,13 +1,18 @@
 <div align="center">
-  <img src="docs/icon.png" width="136" height="136" alt="Macmony 图标">
+  <img src="docs/icon.png" width="136" height="136" alt="Macmony 图标 / Macmony icon">
   <h1>Macmony</h1>
-  <p>想在 Mac 上跑鸿蒙，就动手试了试。</p>
+  <p>想在 Mac 上跑鸿蒙，就动手试了试。<br>I wanted to run HarmonyOS on a Mac, so I gave it a try.</p>
   <p>
-    <a href="https://github.com/Eason206/Macmony/releases/tag/v0.7.0"><strong>下载 · v0.7.0</strong></a> ·
-    <a href="docs/DEVELOPMENT.md">自己编译</a> ·
-    <a href="https://github.com/Eason206/Macmony/issues">提个 Issue</a>
+    <a href="https://github.com/Eason206/Macmony/releases/tag/v0.7.1"><strong>下载 v0.7.1 · Download v0.7.1</strong></a> ·
+    <a href="docs/DEVELOPMENT.md">自己编译 · Build from source</a> ·
+    <a href="https://github.com/Eason206/Macmony/issues">提个 Issue · Report an issue</a>
   </p>
+  <p><a href="#中文">中文</a> · <a href="#english">English</a></p>
 </div>
+
+---
+
+## 中文
 
 最开始是看到 [Droidmony](https://github.com/NarYuki/Droidmony) 能在安卓手机里跑鸿蒙。我就想，Mac 也是 ARM 啊，能不能也试一下？
 
@@ -18,9 +23,9 @@
 后来终于看到了橙色的小箭头。点一下，出来的是华为的「选择语言」。这个瞬间还挺开心的。
 
 > [!IMPORTANT]
-> 当前为 v0.7.0。之前发的 v0.5.0 只能看系统恢复的第一帧。手机端已修复首次设置和激活跳过等问题；GPU 加速还没有做，软件渲染会慢一些。MateBook Pro 仍是实验性的，可能无法显示。应用没有 Apple 公证。界面跟随系统语言，支持简体中文、繁體中文、English、日本語、한국어，其他语言回退英文。
+> 当前为 v0.7.1。这个版本加入了跟随系统语言的多语言界面，支持简体中文、繁體中文、English、日本語、한국어，其他语言回退英文。之前发的 v0.5.0 只能看系统恢复的第一帧。手机端已修复首次设置和激活跳过等问题；GPU 加速还没有做，软件渲染会慢一些。MateBook Pro 仍是实验性的，可能无法显示。应用没有 Apple 公证。
 
-## 怎么跑
+### 怎么跑
 
 准备一台 Apple Silicon Mac，系统版本至少 macOS 13。安装 QEMU（`brew install qemu`）。可以直接下载 [Releases](https://github.com/Eason206/Macmony/releases) 里的 `Macmony-arm64.zip`，或按[这里](docs/DEVELOPMENT.md#构建和验证)自己编译。应用还没有 Apple 公证。
 
@@ -28,7 +33,7 @@
 2. 等它从华为下载固件。能暂停、续传，切换设备也不影响进度。第一次开机还会从 iDroidmony 的 GitHub 发布页取大约 81 MB 的运行组件。
 3. 看到欢迎页，点下面的橙色按钮。默认离线，虚拟机要联网的话先在齿轮里打开，再重新启动。
 
-## 目前试了这两台
+### 目前试了这两台
 
 | 设备 | HarmonyOS | 下载大小 | 实测进度 |
 | --- | --- | ---: | --- |
@@ -37,7 +42,7 @@
 
 手机记得留至少 19 GB，电脑留 34 GB。原来的「恢复工具」还在，只想试 Shell 的话不用下完整包。要进正常系统，点上面的「启动 HarmonyOS」。
 
-## 操作
+### 操作
 
 手机旁边有音量、电源、Home、后台、上一页和设置。Home 模拟从屏幕下方向上滑，后台会多停一下。首次设置期间部分手势可能被系统拦住。银色边框可以在左下角关掉。
 
@@ -45,8 +50,54 @@
 
 如果卡住了，可以到「设备文件」里找对应设备的 `harmony.log`，带上 Mac 芯片、系统版本和最后几行日志去 [Issues](https://github.com/Eason206/Macmony/issues) 找我。记得先遮掉个人信息。
 
-## 谢谢
+### 谢谢
 
 [Droidmony](https://github.com/NarYuki/Droidmony) 让我有了这个想法，恢复 Shell 也用到了它的运行时。[HarmonyMac](https://github.com/0x535a/HarmonyMac) 给了我用 Linux 内核启动鸿蒙用户态的思路。手机真正亮起来还得感谢 [iDroidmony](https://github.com/ZONGRUICHD-Rd/iDroidmony)，这里使用了它的 Linux 客体、软件渲染和驱动组件。Mac 上的启动器、设备管理和输入显示由 Macmony 实现。其他依赖和修改记录见[第三方说明](notices/README.md)。
 
 这是个人实验项目，和华为没有隶属关系。请只使用你有权使用的固件。
+
+---
+
+## English
+
+It started when I saw [Droidmony](https://github.com/NarYuki/Droidmony) running HarmonyOS inside an Android phone. I thought: a Mac is ARM too, so why not try it here?
+
+Then I found out that getting past the CPU was only the beginning — the GPU was still waiting for me.
+
+The first time I saw the HarmonyOS boot animation on my Mac, I thought I was almost done. Then it just sat there.
+
+Eventually I saw the little orange arrow. I clicked it, and Huawei's "Choose your language" screen appeared. That moment made me pretty happy.
+
+> [!IMPORTANT]
+> Current version: v0.7.1. This release adds a localized interface that follows your system language: Simplified Chinese, Traditional Chinese, English, Japanese, and Korean. Other languages fall back to English. The earlier v0.5.0 release could only show the first frame of the system recovery UI. The phone build now gets through first-time setup and skips activation problems; GPU acceleration is still not implemented, so software rendering is slow. MateBook Pro remains experimental and may not display correctly. The app is not notarized by Apple.
+
+### How to run
+
+You need an Apple Silicon Mac running macOS 13 or later. Install QEMU (`brew install qemu`). Download `Macmony-arm64.zip` from [Releases](https://github.com/Eason206/Macmony/releases), or follow [these instructions](docs/DEVELOPMENT.md) to build it yourself. The app is not notarized by Apple.
+
+1. Open Macmony, pick a device on the left, and click "Download and Install" (下载并安装). If you already have a matching full Huawei update package, you can choose the local ZIP instead.
+2. Let it download the firmware from Huawei. Downloads can be paused and resumed, and switching devices does not interrupt them. The first boot also downloads about 81 MB of runtime components from iDroidmony's GitHub releases.
+3. When the welcome screen appears, click the orange button below it. The VM is offline by default; to let it connect to the internet, turn networking on in the gear menu and restart it.
+
+### The two devices tested so far
+
+| Device | HarmonyOS | Download size | What works so far |
+| --- | --- | ---: | --- |
+| Pura 70 Pro+ · HBN-AL10 | 7.0.0.107 | 7.05 GB | First-time setup, activation skip, home screen (slow with software rendering) |
+| MateBook Pro · HAD-W24 | 7.0.0.105 | 11.96 GB | Full system boots experimentally; may not display correctly in some cases |
+
+Keep at least 19 GB free for the phone and 34 GB for the PC. The old "Recovery Tool" is still there, so you do not need the full package if you only want to try the shell. To boot the normal system, click "Start HarmonyOS" (启动 HarmonyOS).
+
+### Controls
+
+Next to the phone screen are volume, power, Home, recent apps, back, and settings buttons. Home simulates a swipe up from the bottom of the screen, and recent apps pauses a little longer. Some gestures may be intercepted by the system during first-time setup. You can hide the silver bezel from the bottom-left corner.
+
+On the PC image, click the screen to give keyboard focus to the VM; use the top-right corner to toggle full screen. Some macOS shortcuts may not be passed through. The mouse currently emulates touch, and audio is not connected to the Mac yet.
+
+If the VM gets stuck, open "Device Files" (设备文件) and find that device's `harmony.log`. Report it on [Issues](https://github.com/Eason206/Macmony/issues) with your Mac chip, macOS version, and the last few log lines. Please redact your personal information first.
+
+### Thanks
+
+[Droidmony](https://github.com/NarYuki/Droidmony) gave me the initial idea, and its runtime is also used for the recovery shell. [HarmonyMac](https://github.com/0x535a/HarmonyMac) showed me how to boot the HarmonyOS user space with a Linux kernel. Getting the phone to actually light up would not have happened without [iDroidmony](https://github.com/ZONGRUICHD-Rd/iDroidmony); Macmony uses its Linux guest, software rendering, and driver components. The Mac launcher, device management, and input and display layers are implemented by Macmony. See [third-party notices](notices/README.md) for other dependencies and modifications.
+
+This is a personal experiment and is not affiliated with Huawei. Please only use firmware you have the right to use.
