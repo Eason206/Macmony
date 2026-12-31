@@ -12,8 +12,8 @@ PACKAGES = {
     'gcc-14.2.0-r6.apk':'0224b985a055ef90324dee9a65c5683f28499f0798db23cae90b40ebba620772',
     'libgcc-14.2.0-r6.apk':'ba1835eec3ad8a120efd3d5020e561d53553a0513763a08f509e3ce6d4baa9ca',
     'linux-headers-6.14.2-r0.apk':'08bc7264055d4ceca249e21f47875ccd7ae2dc7eaf49e235a83b1059e06d9089',
-    'musl-1.2.5-r13.apk':'d616c430bcbe0bf452b7f6ea2669f2cad14e85644a7599f4f495115d021742ef',
-    'musl-dev-1.2.5-r13.apk':'9d100736f645f15c01da723c9bafd8a843ae847ef4334aa4c0f53405dcfa4dff',
+    'musl-1.2.5-r14.apk':'de806fea5ac826f4afbdb66419b089bf449027efa11df442359d90d0f846df59',
+    'musl-dev-1.2.5-r14.apk':'05893b5ee0b24b77997a8e57e653d3215b3c466d2fda77dc4f7240dd0b102015',
 }
 REV='a6cef246bb6b3aa2d47d4608f46430f91b525c4a'
 
@@ -34,7 +34,7 @@ def main():
                 apk=base/name
                 if not apk.exists():
                     url='https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/'+name.replace('+','%2B')
-                    subprocess.run(['curl','-q','-fsSL','--retry','3','-o',apk,url],check=True)
+                    subprocess.run(['curl','-q','-fsSL','--retry','5','--retry-all-errors','--retry-delay','2','-o',apk,url],check=True)
                 if hashlib.sha256(apk.read_bytes()).hexdigest()!=digest:
                     apk.unlink()
                     raise ValueError('Alpine package digest mismatch: '+name)
