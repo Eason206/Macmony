@@ -3,7 +3,7 @@
   <h1>Macmony</h1>
   <p>想在 Mac 上跑鸿蒙，就动手试了试。<br>I wanted to run HarmonyOS on a Mac, so I gave it a try.</p>
   <p>
-    <a href="https://github.com/Eason206/Macmony/releases/tag/v0.7.1"><strong>下载 v0.7.1 · Download v0.7.1</strong></a> ·
+    <a href="https://github.com/Eason206/Macmony/releases/tag/v0.7.2"><strong>下载 v0.7.2 · Download v0.7.2</strong></a> ·
     <a href="docs/DEVELOPMENT.md">自己编译 · Build from source</a> ·
     <a href="https://github.com/Eason206/Macmony/issues">提个 Issue · Report an issue</a>
   </p>
@@ -23,7 +23,7 @@
 后来终于看到了橙色的小箭头。点一下，出来的是华为的「选择语言」。这个瞬间还挺开心的。
 
 > [!IMPORTANT]
-> 当前为 v0.7.1。这个版本加入了跟随系统语言的多语言界面，支持简体中文、繁體中文、English、日本語、한국어，其他语言回退英文。之前发的 v0.5.0 只能看系统恢复的第一帧。手机端已修复首次设置和激活跳过等问题；GPU 加速还没有做，软件渲染会慢一些。MateBook Pro 仍是实验性的，可能无法显示。应用没有 Apple 公证。
+> 当前为 v0.7.2。这个版本在 v0.7.1 多语言界面的基础上新增哈萨克语、俄语、土耳其语、法语、柯尔克孜语和乌兹别克语，界面会继续跟随系统语言。目前支持简体中文、繁體中文、English、日本語、한국어、Қазақша、Русский、Türkçe、Français、Кыргызча、Oʻzbekcha，其他语言回退英文。之前发的 v0.5.0 只能看系统恢复的第一帧。手机端已修复首次设置和激活跳过等问题；GPU 加速还没有做，软件渲染会慢一些。MateBook Pro 仍是实验性的，可能无法显示。应用没有 Apple 公证。
 
 ### 怎么跑
 
@@ -69,7 +69,7 @@ The first time I saw the HarmonyOS boot animation on my Mac, I thought I was alm
 Eventually I saw the little orange arrow. I clicked it, and Huawei's "Choose your language" screen appeared. That moment made me pretty happy.
 
 > [!IMPORTANT]
-> Current version: v0.7.1. This release adds a localized interface that follows your system language: Simplified Chinese, Traditional Chinese, English, Japanese, and Korean. Other languages fall back to English. The earlier v0.5.0 release could only show the first frame of the system recovery UI. The phone build now gets through first-time setup and skips activation problems; GPU acceleration is still not implemented, so software rendering is slow. MateBook Pro remains experimental and may not display correctly. The app is not notarized by Apple.
+> Current version: v0.7.2. Building on the localized interface in v0.7.1, this release adds Kazakh, Russian, Turkish, French, Kyrgyz, and Uzbek, and continues to follow your system language. Supported languages: Simplified Chinese, Traditional Chinese, English, Japanese, Korean, Қазақша, Русский, Türkçe, Français, Кыргызча, and Oʻzbekcha; other languages fall back to English. The earlier v0.5.0 release could only show the first frame of the system recovery UI. The phone build now gets through first-time setup and skips activation problems; GPU acceleration is still not implemented, so software rendering is slow. MateBook Pro remains experimental and may not display correctly. The app is not notarized by Apple.
 
 ### How to run
 
