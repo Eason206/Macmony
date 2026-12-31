@@ -3,7 +3,7 @@
   <h1>Macmony</h1>
   <p>想在 Mac 上跑鸿蒙，就动手试了试。<br>I wanted to run HarmonyOS on a Mac, so I gave it a try.</p>
   <p>
-    <a href="https://github.com/Eason206/Macmony/releases/tag/v0.7.3"><strong>下载 v0.7.3 · Download v0.7.3</strong></a> ·
+    <a href="https://github.com/Eason206/Macmony/releases/tag/v0.7.4"><strong>下载 v0.7.4 · Download v0.7.4</strong></a> ·
     <a href="docs/DEVELOPMENT.md">自己编译 · Build from source</a> ·
     <a href="https://github.com/Eason206/Macmony/issues">提个 Issue · Report an issue</a>
   </p>
@@ -23,7 +23,7 @@
 后来终于看到了橙色的小箭头。点一下，出来的是华为的「选择语言」。这个瞬间还挺开心的。
 
 > [!IMPORTANT]
-> 当前为 v0.7.3。这个版本恢复了鸿蒙电脑虚拟机中的正常鼠标指针显示，不再在进入桌面后隐藏 Mac 光标，方便继续完成首次设置。界面对应 v0.7.2 加入的多语言支持：简体中文、繁體中文、English、日本語、한국어、Қазақша、Русский、Türkçe、Français、Кыргызча、Oʻzbekcha，其他语言回退英文。之前发的 v0.5.0 只能看系统恢复的第一帧。手机端已修复首次设置和激活跳过等问题；GPU 加速还没有做，软件渲染会慢一些。MateBook Pro 仍是实验性的，可能无法显示。应用没有 Apple 公证。
+> 当前为 v0.7.4。这个版本修复了鸿蒙电脑虚拟机中同时出现两个鼠标指针的问题：使用虚拟机鼠标时只保留 HarmonyOS 自己的指针，隐藏 Mac 指针，移出窗口或切回本地操作时恢复 Mac 指针。界面对应 v0.7.2 加入的多语言支持：简体中文、繁體中文、English、日本語、한국어、Қазақша、Русский、Türkçe、Français、Кыргызча、Oʻzbekcha，其他语言回退英文。之前发的 v0.5.0 只能看系统恢复的第一帧。手机端已修复首次设置和激活跳过等问题；GPU 加速还没有做，软件渲染会慢一些。MateBook Pro 仍是实验性的，可能无法显示。应用没有 Apple 公证。
 
 ### 怎么跑
 
@@ -69,7 +69,7 @@ The first time I saw the HarmonyOS boot animation on my Mac, I thought I was alm
 Eventually I saw the little orange arrow. I clicked it, and Huawei's "Choose your language" screen appeared. That moment made me pretty happy.
 
 > [!IMPORTANT]
-> Current version: v0.7.3. This release restores the normal mouse pointer in the HarmonyOS PC virtual machine instead of hiding the Mac cursor after the desktop appears, so first-time setup can be completed normally. The interface includes the languages added in v0.7.2: Simplified Chinese, Traditional Chinese, English, Japanese, Korean, Қазақша, Русский, Türkçe, Français, Кыргызча, and Oʻzbekcha; other languages fall back to English. The earlier v0.5.0 release could only show the first frame of the system recovery UI. The phone build now gets through first-time setup and skips activation problems; GPU acceleration is still not implemented, so software rendering is slow. MateBook Pro remains experimental and may not display correctly. The app is not notarized by Apple.
+> Current version: v0.7.4. This release fixes the two mouse pointers appearing at once in the HarmonyOS PC virtual machine: while the virtual machine mouse is active, only HarmonyOS’s own pointer is shown and the Mac pointer is hidden; moving out of the window or returning to local interaction restores the Mac pointer. The interface includes the languages added in v0.7.2: Simplified Chinese, Traditional Chinese, English, Japanese, Korean, Қазақша, Русский, Türkçe, Français, Кыргызча, and Oʻzbekcha; other languages fall back to English. The earlier v0.5.0 release could only show the first frame of the system recovery UI. The phone build now gets through first-time setup and skips activation problems; GPU acceleration is still not implemented, so software rendering is slow. MateBook Pro remains experimental and may not display correctly. The app is not notarized by Apple.
 
 ### How to run
 
