@@ -11,6 +11,7 @@ else
     cp App/Macmony.icns "$res/"
 fi
 cp App/Devices/*.png "$res/"
+cp -R App/l10n/*.lproj "$res/"
 cp App/Info.plist "$app/Contents/"
 sh vm/build.sh
 export PATH="/opt/homebrew/opt/llvm/bin:$PATH"

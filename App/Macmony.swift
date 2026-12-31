@@ -2,6 +2,13 @@ import SwiftUI
 import Vision
 import UniformTypeIdentifiers
 
+/// Look up a string in the current system language. Keys are the Chinese
+/// source strings; English and other translations live in App/l10n/*.lproj.
+func L(_ key:String,_ args:CVarArg...)->String {
+    let format=Bundle.main.localizedString(forKey:key,value:key,table:nil)
+    return args.isEmpty ? format : String(format:format,locale:.current,arguments:args)
+}
+
 @main struct Macmony: App {
     var body: some Scene {
         Window("Macmony", id:"main") {
@@ -63,7 +70,7 @@ final class Session: ObservableObject {
         guard acceptsInput, let pipe=controlPipe,process?.isRunning==true else {return}
         inputSent=true
         do { try pipe.fileHandleForWriting.write(contentsOf:Data((command+"\n").utf8)) }
-        catch { hint("按键通道已断开") }
+        catch { hint(L("按键通道已断开")) }
     }
     func tap(_ x:CGFloat,_ y:CGFloat) {
         guard x>=0,y>=0,x<=1,y<=1 else {return}
@@ -75,7 +82,7 @@ final class Session: ObservableObject {
         // Refuse to guess a location next to the wipe and shutdown controls.
         guard let image=screen,!findingBack else {return}
         findingBack=true
-        feedback="正在查找返回按钮…"
+        feedback=L("正在查找返回按钮…")
         DispatchQueue.global(qos:.userInitiated).async {
             let request=VNRecognizeTextRequest()
             request.recognitionLanguages=["zh-Hans","en-US"]
@@ -91,7 +98,7 @@ final class Session: ObservableObject {
             DispatchQueue.main.async {
                 self.findingBack=false
                 guard self.screen === image,self.action=="preview",boxes.count==1,let box=boxes.first?.boundingBox else {
-                    self.hint("当前页未识别到返回按钮");return
+                    self.hint(L("当前页未识别到返回按钮"));return
                 }
                 self.feedback=""
                 self.tap(box.midX,1-box.midY)
@@ -117,9 +124,9 @@ final class Session: ObservableObject {
             let since=ProcessInfo.processInfo.systemUptime
             blackSince=since
             DispatchQueue.main.asyncAfter(deadline:.now()+3) {
-                guard self.process === task,self.blackSince==since,!self.status.hasPrefix("已息屏") else {return}
+                guard self.process === task,self.blackSince==since,!self.status.hasPrefix(L("已息屏")) else {return}
                 self.waitingForDisplay=true
-                if self.hasPixels {self.status="正在等待系统输出画面…"}
+                if self.hasPixels {self.status=L("正在等待系统输出画面…")}
             }
         }
     }
@@ -141,10 +148,10 @@ final class Session: ObservableObject {
         blackSince=nil
         DispatchQueue.main.asyncAfter(deadline:.now()+56) {
             if self.process === task && self.waitingForFrame {
-                self.status="正在等待 HarmonyOS 图形服务…"
+                self.status=L("正在等待 HarmonyOS 图形服务…")
             }
         }
-        status="等待虚拟机画面…"
+        status=L("等待虚拟机画面…")
         let normal=action != "preview"
         DispatchQueue.global(qos:.userInitiated).async {
             do {
@@ -159,7 +166,7 @@ final class Session: ObservableObject {
                         guard self.process === task else {return}
                         if !self.hasPixels && visible {
                             self.hasPixels=true
-                            if self.action != "preview" {self.status="已收到系统画面"}
+                            if self.action != "preview" {self.status=L("已收到系统画面")}
                         }
                         self.trackScreen(visible,task:task)
                         self.screen=image
@@ -167,19 +174,19 @@ final class Session: ObservableObject {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    if self.process === task && task.isRunning {self.status="显示连接已中断"}
+                    if self.process === task && task.isRunning {self.status=L("显示连接已中断")}
                 }
             }
         }
     }
     @Published var rate:Double = -1
     var speedLabel:String {
-        if rate<0 { return "测速中…" }
-        if rate==0 { return "0 KB/s · 等待数据" }
+        if rate<0 { return L("测速中…") }
+        if rate==0 { return L("0 KB/s · 等待数据") }
         let speed=rate>=1e6 ? String(format:"%.2f MB/s",rate/1e6) : String(format:"%.0f KB/s",rate/1000)
         let seconds=Int((Double(size)*(1-(progress ?? 0))/rate).rounded(.up))
-        let eta=seconds>=3600 ? "\(seconds/3600) 小时 \(seconds%3600/60) 分钟" : (seconds>=60 ? "\(seconds/60) 分钟" : "\(seconds) 秒")
-        return speed+"   ·   约剩 "+eta
+        let eta=seconds>=3600 ? L("%d 小时 %d 分钟",seconds/3600,seconds%3600/60) : (seconds>=60 ? L("%d 分钟",seconds/60) : L("%d 秒",seconds))
+        return speed+L("   ·   约剩 ")+eta
     }
     @Published var log = ""
     @Published var action = ""
@@ -203,7 +210,7 @@ final class Session: ObservableObject {
             if cached && !installed {
                 if installingSince==nil {installingSince=now}
                 if now-(installingSince ?? now)<180 {
-                    if progress != nil {progress=nil;status="正在等待后台安装完成…"}
+                    if progress != nil {progress=nil;status=L("正在等待后台安装完成…")}
                     return
                 }
             }
@@ -212,7 +219,7 @@ final class Session: ObservableObject {
             samples.removeAll()
             progress=nil
             rate = -1
-            status=installed ? "安装完成" : (cached ? "已下载" : "下载已暂停")
+            status=installed ? L("安装完成") : (cached ? L("已下载") : L("下载已暂停"))
             return
         }
         if !backgroundDownload {backgroundDownload=true}
@@ -225,7 +232,7 @@ final class Session: ObservableObject {
             rate=(bytes-first.bytes)/(now-first.time)
         }
         progress=fraction
-        status=String(format:"后台下载  %.2f / %.2f GB",bytes/1e9,Double(size)/1e9)
+        status=String(format:L("后台下载  %.2f / %.2f GB"),bytes/1e9,Double(size)/1e9)
     }
     var pc:Bool { device == "pc" }
     var base:URL { home.appendingPathComponent("devices/\(device)") }
@@ -260,7 +267,7 @@ final class Session: ObservableObject {
         task.arguments = args
         rate = -1
         progress = nil
-        status = mode == "install" ? "正在准备安装…" : "正在执行…"
+        status = mode == "install" ? L("正在准备安装…") : L("正在执行…")
         let pipe = Pipe()
         task.standardOutput = pipe
         task.standardError = pipe
@@ -307,14 +314,14 @@ final class Session: ObservableObject {
                         if parts.first=="@download", parts.count>=3, let n=Double(parts[1]),let total=Double(parts[2]) {
                             self.progress=n/total
                             self.rate = parts.count>3 ? Double(parts[3]) ?? -1 : -1
-                            self.status=String(format:"正在下载   %.2f / %.2f GB",n/1e9,total/1e9)
+                            self.status=String(format:L("正在下载   %.2f / %.2f GB"),n/1e9,total/1e9)
                         } else if line.hasPrefix("@screen ") {
                             self.connectDisplay(String(line.dropFirst(8)),task:task)
                         } else if line.hasPrefix("@guest ") {
                             let phase = String(line.dropFirst(7))
                             if phase=="pointer ready" {self.mouseAvailable=true}
-                            if phase=="state preparing" {self.status="正在挂载华为固件…"}
-                            if phase=="state starting" {self.status="正在启动 HarmonyOS…"}
+                            if phase=="state preparing" {self.status=L("正在挂载华为固件…")}
+                            if phase=="state starting" {self.status=L("正在启动 HarmonyOS…")}
                             if phase=="state running" {
                                 self.desktopReady=true
                                 self.status="HarmonyOS · "+self.model
@@ -328,41 +335,41 @@ final class Session: ObservableObject {
                                               ProcessInfo.processInfo.systemUptime-since>30 else {return}
                                         self.stop()
                                         self.retryAfterShutdown=true
-                                        self.status="首次开机未出画面，正在重启电脑…"
+                                        self.status=L("首次开机未出画面，正在重启电脑…")
                                     }
                                 }
                             }
-                            if phase=="asleep 1" {self.waitingForDisplay=false; self.status="已息屏 · 按电源键唤醒"}
-                            if phase=="reveal" {self.status="首次设置还未显示，正在等待系统响应…"}
-                            if phase=="stalled" {self.status="启动时间较长，可停止后重试或调整处理器核心数"}
-                            if phase=="asleep 0" && self.status.hasPrefix("已息屏") {self.status="HarmonyOS · "+self.model}
-                            if phase=="state stopping" {self.status="正在关闭系统…"}
+                            if phase=="asleep 1" {self.waitingForDisplay=false; self.status=L("已息屏 · 按电源键唤醒")}
+                            if phase=="reveal" {self.status=L("首次设置还未显示，正在等待系统响应…")}
+                            if phase=="stalled" {self.status=L("启动时间较长，可停止后重试或调整处理器核心数")}
+                            if phase=="asleep 0" && self.status.hasPrefix(L("已息屏")) {self.status="HarmonyOS · "+self.model}
+                            if phase=="state stopping" {self.status=L("正在关闭系统…")}
                             if phase.hasPrefix("error ") {self.status=String(phase.dropFirst(6))}
-                            if phase.hasPrefix("again ") {self.status="系统正在重试，请查看日志"}
+                            if phase.hasPrefix("again ") {self.status=L("系统正在重试，请查看日志")}
                             if parts.count==4 && parts[1]=="apps" {
                                 if parts[2]=="0" { self.firstSetup=true }
-                                self.status="正在准备系统应用 · 已安装 "+String(parts[2])+" 个"
+                                self.status=L("正在准备系统应用 · 已安装 %d 个",Int(parts[2]) ?? 0)
                             }
                         } else if line=="@controls ready" {
                             self.controlsReady=true
                         } else if line.hasPrefix("@controls error") {
                             self.controlsReady=false
-                            self.hint("按键通道不可用")
+                            self.hint(L("按键通道不可用"))
                         } else if line.hasPrefix("@inputError") {
                             self.hint(String(line.dropFirst(12)))
                         } else if line.contains("Macmony: keyboard connected") {
                             self.guestKeys=true
-                            self.status="系统恢复 · 音量键选择，电源键确认"
+                            self.status=L("系统恢复 · 音量键选择，电源键确认")
                         } else if line.contains("Macmony: live display connected") {
-                            self.status="正在连接虚拟键盘…"
+                            self.status=L("正在连接虚拟键盘…")
                         } else if line.contains("Macmony: no Virtio keyboard") {
-                            self.status="未找到虚拟键盘，请检查内核的 Virtio Input 支持"
+                            self.status=L("未找到虚拟键盘，请检查内核的 Virtio Input 支持")
                         } else if line.contains("SAMGR: insert SA:") && self.action != "preview" {
-                            if !self.waitingForFrame && !self.hasPixels {self.status="鸿蒙服务注册中，等待图形输出"}
+                            if !self.waitingForFrame && !self.hasPixels {self.status=L("鸿蒙服务注册中，等待图形输出")}
                         } else if line.contains("ProcessCriticalProcessFault") {
-                            self.status="关键服务退出，请查看运行日志"
+                            self.status=L("关键服务退出，请查看运行日志")
                         } else if line.contains("Macmony: entering /bin/init") {
-                            self.status="正在执行系统 init…"
+                            self.status=L("正在执行系统 init…")
                         } else if line.hasPrefix("正在") {
                             self.status=String(line)
                             self.progress=nil
@@ -373,11 +380,11 @@ final class Session: ObservableObject {
             }
             task.waitUntilExit()
             DispatchQueue.main.async {
-                if task.terminationReason == .uncaughtSignal { self.status = "已停止" }
-                else if task.terminationStatus == 75 { self.status = "init 已退出，未收到系统画面" }
+                if task.terminationReason == .uncaughtSignal { self.status = L("已停止") }
+                else if task.terminationStatus == 75 { self.status = L("init 已退出，未收到系统画面") }
                 else if task.terminationStatus != 0 {
-                    self.status = String(self.log.split(separator:"\n").last ?? "操作失败")
-                } else { self.status = mode == "prepare" ? "恢复环境已就绪" : (mode=="run" ? "执行完成":"虚拟机已停止") }
+                    self.status = String(self.log.split(separator:"\n").last.map(String.init) ?? L("操作失败"))
+                } else { self.status = mode == "prepare" ? L("恢复环境已就绪") : (mode=="run" ? L("执行完成"):L("虚拟机已停止")) }
                 self.controlPipe=nil
                 self.controlsReady=false
                 self.guestKeys=false
@@ -397,7 +404,7 @@ final class Session: ObservableObject {
         guard let task=process,task.isRunning else {return}
         if displaying {
             controlsReady=false
-            status="正在关闭系统…"
+            status=L("正在关闭系统…")
         }
         task.terminate()
     }
@@ -537,14 +544,14 @@ struct Launcher: View {
         .sheet(isPresented:$logs) {
             VStack(alignment:.leading) {
                 HStack { Text("运行日志").font(.title2.bold());Spacer();Button("完成"){logs=false}.keyboardShortcut(.cancelAction) }
-                console(s.log.isEmpty ? "暂无日志" : s.log)
+                console(s.log.isEmpty ? L("暂无日志") : s.log)
             }.frame(width:640,height:390).padding(20)
         }
         .alert("下载并安装 HarmonyOS？",isPresented:$confirm) {
             Button("取消",role:.cancel){}
             Button("继续"){ s.start("install") }
         } message:{
-            Text("将从华为服务器下载完整更新包，校验分区后尝试启动。请预留 \(s.pc ? 34:19) GB。首次启动还需约 81 MB 的 iDroidmony 运行组件。")
+            Text(L("将从华为服务器下载完整更新包，校验分区后尝试启动。请预留 %d GB。首次启动还需约 81 MB 的 iDroidmony 运行组件。",s.pc ? 34:19))
         }
         .background(LauncherWindow { w in
             if window !== w {
@@ -627,13 +634,13 @@ struct Launcher: View {
                         Image(systemName:"internaldrive").font(.title2).foregroundStyle(.blue).frame(width:30)
                         VStack(alignment:.leading,spacing:5) {
                             Text("系统固件").font(.headline)
-                            Text(s.installed ? "已安装" : (s.cached ? "已下载，待安装" : "华为更新服务器  ·  "+(s.pc ? "11.96 GB":"7.05 GB"))).foregroundStyle(.secondary)
+                            Text(s.installed ? L("已安装") : (s.cached ? L("已下载，待安装") : L("华为更新服务器  ·  ")+(s.pc ? "11.96 GB":"7.05 GB"))).foregroundStyle(.secondary)
                         }
                         Spacer()
                         if !s.running {
                             if s.installed { Button("启动 HarmonyOS"){s.start("boot")}.buttonStyle(.borderedProminent) }
                             else {
-                                Button(s.cached ? "安装并尝试启动" : (s.partial>0 ? "继续下载":"下载并安装")){confirm=true}.buttonStyle(.borderedProminent)
+                                Button(s.cached ? L("安装并尝试启动") : (s.partial>0 ? L("继续下载"):L("下载并安装"))){confirm=true}.buttonStyle(.borderedProminent)
                                 Menu {
                                     Button("从本地 ZIP 安装并尝试启动…"){
                                         let p=NSOpenPanel();p.allowedContentTypes=[.zip]
@@ -656,9 +663,9 @@ struct Launcher: View {
                             else if !s.running && !s.cached && s.partial>0 { ProgressView(value:s.partial) }
                             HStack {
                                 if s.running && s.progress==nil { ProgressView().controlSize(.small) }
-                                Text(s.status.isEmpty ? String(format:"已下载 %.1f%%",s.partial*100):s.status).font(.callout).lineLimit(3)
+                                Text(s.status.isEmpty ? String(format:L("已下载 %.1f%%"),s.partial*100):s.status).font(.callout).lineLimit(3)
                                 Spacer()
-                                if s.running && !s.backgroundDownload { Button(s.progress==nil ? "停止":"暂停"){s.stop()} }
+                                if s.running && !s.backgroundDownload { Button(s.progress==nil ? L("停止"):L("暂停")){s.stop()} }
                                 else if !s.log.isEmpty { Button("查看日志"){logs=true}.buttonStyle(.link) }
                             }
                         }.padding([.horizontal,.bottom],16)
@@ -668,7 +675,7 @@ struct Launcher: View {
                         Image(systemName:"terminal").font(.title2).foregroundStyle(.secondary).frame(width:30)
                         VStack(alignment:.leading,spacing:5) {
                             Text("恢复工具").font(.headline)
-                            Text(s.ready ? "原版 Shell 已就绪" : "仅提取恢复环境").foregroundStyle(.secondary)
+                            Text(s.ready ? L("原版 Shell 已就绪") : L("仅提取恢复环境")).foregroundStyle(.secondary)
                         }
                         Spacer()
                         if s.ready {
@@ -686,7 +693,7 @@ struct Launcher: View {
                 if !s.kernel {
                     Text("只有「启动系统恢复」需要单独提供内核和 dtc。正常启动只需安装 QEMU。").foregroundStyle(.secondary)
                 }
-                Label(s.network ? "虚拟机允许联网" : "虚拟机处于离线模式，可在设置中开启网络",systemImage:s.network ? "network":"wifi.slash")
+                Label(s.network ? L("虚拟机允许联网") : L("虚拟机处于离线模式，可在设置中开启网络"),systemImage:s.network ? "network":"wifi.slash")
                     .font(.callout).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
                 Label("原版固件 · 使用 iDroidmony 兼容组件。首次开机需要准备系统应用。",systemImage:"info.circle")
                     .font(.callout).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)

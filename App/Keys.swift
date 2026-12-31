@@ -33,8 +33,8 @@ struct KeyProbe: NSViewRepresentable {
         func send(_ event:NSEvent, _ down:Bool) {
             let code = event.keyCode
             if down { held.insert(code) } else { held.remove(code) }
-            let state = down ? (event.type == .keyDown && event.isARepeat ? "重复" : "按下") : "松开"
-            report?("\(state)   macOS \(code)   →   EV_KEY \(evKeys[code].map(String.init) ?? "未映射")")
+            let state = down ? (event.type == .keyDown && event.isARepeat ? L("重复") : L("按下")) : L("松开")
+            report?("\(state)   macOS \(code)   →   EV_KEY \(evKeys[code].map(String.init) ?? L("未映射"))")
         }
     }
 }
