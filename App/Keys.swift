@@ -73,7 +73,6 @@ struct DesktopPanel: NSViewRepresentable {
             return super.performKeyEquivalent(with:event)
         }
         private var fraction=CGPoint.zero
-        private static let invisible=NSCursor(image:NSImage(size:NSSize(width:16,height:16)),hotSpot:.zero)
         var useMouse=false { didSet {
             if oldValue != useMouse {
                 releaseHeld()
@@ -88,7 +87,7 @@ struct DesktopPanel: NSViewRepresentable {
             addTrackingArea(tracking)
         }
         override func cursorUpdate(with event:NSEvent) {
-            (guestMouse ? Self.invisible : NSCursor.arrow).set()
+            NSCursor.arrow.set()
         }
         override func mouseExited(with event:NSEvent) {
             releaseHeld()
@@ -96,7 +95,7 @@ struct DesktopPanel: NSViewRepresentable {
         }
         override func mouseMoved(with event:NSEvent) {
             guard guestMouse,window?.isKeyWindow==true else {return}
-            Self.invisible.set()
+            NSCursor.arrow.set()
             fraction.x+=event.deltaX
             fraction.y+=event.deltaY
             let x=Int(fraction.x),y=Int(fraction.y)
