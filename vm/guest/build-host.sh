@@ -41,6 +41,22 @@ marker='empty_dir("chip_prod/etc/init");'
 assert code.count(entry)==1 and code.count(marker)==1
 code=code.replace(entry,'#include "desktop.inc"\n'+entry)
 code=code.replace(marker,marker+' if(c.get("device.model")=="HAD-W24")macmony_pc_drivers();')
+old_oobe='if(is_dir("/fw/sys_prod/etc/oobe"))write_file(gen("sys_prod/etc/oobe/oobe_page.json"),"[{\\"key\\":\\"activation_lock\\",\\"action\\":\\"delete\\"},{\\"key\\":\\"activation_lock_fail\\",\\"action\\":\\"delete\\"},{\\"key\\":\\"recover_key\\",\\"action\\":\\"delete\\"},{\\"key\\":\\"recovery_key_cloud\\",\\"action\\":\\"delete\\"}]\\n");'
+assert code.count(old_oobe)==1
+# Phones keep upstream's four activation/recovery-key deletions. The PC
+# firmware has no sys_prod/etc/oobe, so its guide never saw that file; write
+# the page list into system/etc/oobe (its /etc) as well and remove the pages
+# that need WLAN, Huawei services, or network activation.
+phone_keys=['activation_lock','activation_lock_fail','recover_key','recovery_key_cloud']
+pc_keys=phone_keys+['wlan','account_login','clouddrive','device_protection_statement','location_service','enhanced_service_statement','service_changed_statement','v_assistant_pc','data_import_ability','upgrade_guide','experience']
+def j(keys):
+    return '['+','.join('{\\"key\\":\\"%s\\",\\"action\\":\\"delete\\"}'%k for k in keys)+']\\n'
+new_oobe=('{ const char *phone="'+j(phone_keys)+'", *pc="'+j(pc_keys)+'"; '
+          'if(c.get("device.model")=="HAD-W24") { '
+          'write_file(gen("system/etc/oobe/oobe_page.json"),pc); '
+          'write_file(gen("sys_prod/etc/oobe/oobe_page.json"),pc); } '
+          'else if(is_dir("/fw/sys_prod/etc/oobe")) write_file(gen("sys_prod/etc/oobe/oobe_page.json"),phone); }')
+code=code.replace(old_oobe,new_oobe)
 p.write_text(code)
 # HAD-W24 sys_prod is an ext-family image. Keep it read-only like EROFS.
 host=Path("ios/guest/host.cc")
