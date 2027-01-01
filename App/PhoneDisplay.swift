@@ -12,6 +12,8 @@ final class LocalDisplay {
         self.harmonyScanout=harmonyScanout
         fd = socket(AF_UNIX,SOCK_STREAM,0)
         guard fd>=0 else { throw ScreenError.disconnected }
+        var timeout=timeval(tv_sec:12,tv_usec:0)
+        setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,socklen_t(MemoryLayout<timeval>.size))
         var addr=sockaddr_un()
         addr.sun_family=sa_family_t(AF_UNIX)
         addr.sun_len=UInt8(MemoryLayout<sockaddr_un>.size)
@@ -70,6 +72,15 @@ final class LocalDisplay {
         var incremental:UInt8=0
         while true {
             try send([3,incremental,0,0,0,0,UInt8(w>>8),UInt8(w&255),UInt8(h>>8),UInt8(h&255)])
+            // An incremental request can legally stay pending on a static
+            // screen. Resync before the read timeout, never mid-rectangle.
+            if incremental==1 {
+                var item=pollfd(fd:fd,events:Int16(POLLIN),revents:0)
+                var result=Darwin.poll(&item,1,5000)
+                while result<0 && errno==EINTR {result=Darwin.poll(&item,1,5000)}
+                if result==0 {incremental=0;continue}
+                if result<0 {throw ScreenError.disconnected}
+            }
             incremental=1
             while true {
                 let type=try number(1)
@@ -123,6 +134,7 @@ final class LocalDisplay {
 }
 
 struct PhoneDisplay: View {
+    @State private var gpuFailed=false
     @ObservedObject var session:Session
     @Binding var settings:Bool
     @State private var started:Date?
@@ -137,7 +149,11 @@ struct PhoneDisplay: View {
                     ZStack {
                         Color.black
                         if let image=session.screen {
-                            Image(decorative:image,scale:1).resizable().interpolation(.high).scaledToFit()
+                            if session.action=="preview" || gpuFailed {
+                                Image(decorative:image,scale:1).resizable().interpolation(.high).scaledToFit()
+                            } else {
+                                MetalDisplay(frame:image,failed:$gpuFailed).allowsHitTesting(false)
+                            }
                         }
                     }.frame(width:layout.display.width,height:layout.display.height)
                      .clipShape(RoundedRectangle(cornerRadius:layout.radius,style:.circular))
@@ -182,6 +198,7 @@ struct PhoneDisplay: View {
 }
 
 struct ComputerDisplay: View {
+    @State private var gpuFailed=false
     @ObservedObject var session:Session
     @Binding var settings:Bool
     let full:Bool
@@ -190,12 +207,16 @@ struct ComputerDisplay: View {
             let w=CGFloat(session.screen?.width ?? 1440)
             let h=CGFloat(session.screen?.height ?? 960)
             let scale=min(geo.size.width/w,geo.size.height/h)
-            // Absorb mode rounding and small differences in the Mac safe area.
-            let fill=full && abs(geo.size.width*h/(max(1,geo.size.height)*w)-1)<0.01
+            // Keep the guest and the input surface coincident, including on display changes.
+            let fill=full
             ZStack {
                 Color.black
                 if let image=session.screen {
-                    Image(decorative:image,scale:1).resizable().interpolation(.high)
+                    if session.action=="preview" || gpuFailed {
+                        Image(decorative:image,scale:1).resizable().interpolation(.high)
+                    } else {
+                        MetalDisplay(frame:image,failed:$gpuFailed).allowsHitTesting(false)
+                    }
                 }
                 DesktopPanel(session:session)
                 if session.waitingForDisplay {

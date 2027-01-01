@@ -29,9 +29,11 @@ struct VMSettings: View {
                 }
                 if session.pc {
                     Picker("显示清晰度",selection:$quality) {
+                        Text("兼容 · 1080 × 720 · 触控").tag("compat")
                         Text("流畅 · 最高 1440 × 720").tag("lite")
                         Text("均衡 · 最高 1600 × 1000").tag("balanced")
-                        Text("高清 · 最高 2560 × 1600").tag("sharp")
+                        Text("MetalFX · 2.5K 超分").tag("metal")
+                        Text("原生 2.5K · 长边 2560 像素").tag("sharp")
                     }
                 }
                 if !session.pc { Toggle("流畅模式（480 × 1080）",isOn:$lite) }
@@ -44,7 +46,7 @@ struct VMSettings: View {
             Text("设置仅适用于这台虚拟机，停止后再次启动生效。").font(.callout).foregroundStyle(.secondary)
             Divider()
             HStack {
-                Button("恢复默认"){cores=Session.defaultCores(for:session.device);ram=4096;network=false;lite=true;quality="balanced"}
+                Button("恢复默认"){cores=Session.defaultCores(for:session.device);ram=4096;network=false;lite=true;quality=session.pc ? "metal":"balanced"}
                 Spacer()
                 Button("取消"){dismiss()}.keyboardShortcut(.cancelAction)
                 Button("保存"){session.saveSettings(cores,ram,network,lite,quality);dismiss()}.keyboardShortcut(.defaultAction)

@@ -9,7 +9,7 @@ Apple Silicon 上的 HarmonyOS 启动实验。macOS 启动器使用 SwiftUI，�
 - 运行目录在 `~/Library/Application Support/Macmony`。每台设备单独保留下载和分区。应用通过 HTTPS 从华为下载更新包，支持断点续传。提取时核对分区表内的 SHA-256，不验证发行者签名。请只使用已获授权且来源可信的固件。
 - 首次启动从 [iDroidmony v0.1.1 发布页](https://github.com/ZONGRUICHD-Rd/iDroidmony/releases/tag/v0.1.1) 获取约 81 MB 的包。校验包哈希后只提取 kernel、guest.erofs 和 data.sparse。每次启动重新核对三个文件的哈希。Macmony 不运行上游 iOS 应用。内核和固件均不在分发包里。
 - `harmony_guest.py` 调用 QEMU 和 Hypervisor.framework。system、vendor、chip_prod、sys_prod、cust 和驱动盘只读，用户数据写入每台设备自己的 `compat-data.img`。它是标称 64 GiB 的稀疏文件，实际占用随写入增长。旧实验的 userdata.img 会保留。虚拟机默认离线，设置中可为具体设备开启用户态 NAT，重启后生效。没有共享 Mac 目录或转发入站端口。
-- 每次开机从 App 的客体启动程序创建临时 initramfs。上游软件渲染器和 virtio-gpu 负责图形，App 的本地 RFB 客户端接收实际画面。手机默认双核，流畅模式为 480×1080，关闭后为 720×1620。电脑 1440×960，默认四核。输入和关机经私有 virtio 串口发送。电脑在画面取得焦点时转发键盘，失焦会松开按键。鼠标模拟单指触摸。音频输出尚未接入。
+- 每次开机从 App 的客体启动程序创建临时 initramfs。上游软件渲染器和 virtio-gpu 负责图形，App 的本地 RFB 客户端接收实际画面。手机默认双核，流畅模式为 480×1080，关闭后为 720×1620。电脑默认双核，按显示器比例选择分辨率。MetalFX 模式下长边 1280，原生 2.5K 模式下长边 2560。Mac 端使用 Metal 显示，在支持的设备上用 MetalFX 空间放大，虚拟机内部仍为软件渲染。输入和关机经私有 virtio 串口发送。电脑在画面取得焦点时转发键盘，失焦会松开按键。鼠标模拟单指触摸。音频输出尚未接入。
 - 首次启动时请等安装系统应用完成。日志在 `devices/phone/harmony.log` 或 `devices/pc/harmony.log`。启动标志、运行事件和首次设置是不同的检查点。测试需确认实际能点击切换页面。账号、条款和激活由用户自己处理。
 - 「恢复工具」是单独的调试入口。「在线准备」只提取恢复环境。「打开 Shell」每次执行一条命令，例如 `echo $((6*7))`。「启动系统恢复」才需要另备 dtc 和 `kernel/Image`，使用 recovery.log。
 

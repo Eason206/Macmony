@@ -109,14 +109,25 @@ def make_disk(template,path):
 
 def desktop_mode(value,quality="balanced"):
     # Use the active screen's logical aspect ratio. Limit software GPU load.
+    fallback=(2560,1600,229) if quality=='sharp' else DISPLAY['pc']
     try:
         w,h=map(int,value.split('x'))
     except ValueError:
-        return DISPLAY['pc']
+        return fallback
     if not (320<=w<=16384 and 320<=h<=16384):
-        return DISPLAY['pc']
-    limit,high,pixels={"lite":(1440,720,1000000),"balanced":(1600,1000,1600000),
-                       "sharp":(2560,1600,4100000)}.get(quality,(1600,1000,1600000))
+        return fallback
+    if quality=='metal':
+        x,y,_=desktop_mode(value,'sharp')
+        x,y=max(320,round(x/32)*16),max(320,round(y/4)*2)
+        return x,y,max(100,round(min(x,y)/6))
+    if quality=='sharp':
+        # Use the full long edge, including on MacBook displays with a notch.
+        if w>=h:
+            width,height=2560,max(320,round(1280*h/w)*2)
+        else:
+            width,height=max(320,round(160*w/h)*16),2560
+        return width,height,max(120,round(min(width,height)/7))
+    limit,high,pixels={"lite":(1440,720,1000000),"balanced":(1600,1000,1600000)}.get(quality,(1600,1000,1600000))
     scale=min(limit/w,high/h,(pixels/(w*h))**0.5)
     width,height=(max(320,round(n*scale/2)*2) for n in (w,h))
     # Avoid unaligned widths such as 1146 on the MacBook Air.
@@ -128,6 +139,7 @@ def desktop_mode(value,quality="balanced"):
 
 def display_for(device):
     if device=='pc':
+        if os.getenv('MACMONY_QUALITY')=='compat':return 1080,720,120
         return desktop_mode(os.getenv('MACMONY_DESKTOP',''),os.getenv('MACMONY_QUALITY','balanced'))
     if device=='phone' and os.getenv('MACMONY_LITE')=='1':
         return 480,1080,213
@@ -145,7 +157,8 @@ def command(base, runtime, work, memory, cores, online=False):
               'device.model':'HBN-AL10' if base.name=='phone' else 'HAD-W24',
               'battery':100,'charging':4,'slow':1,'anim':0,'zone':zone}
     # Avoid stalls in the default software Vulkan buffer queue.
-    settings['para']='persist.rosen.disableddgr.enabled=1'
+    if base.name=='phone' or max(width,height)==2560 or os.getenv('MACMONY_QUALITY')=='metal':
+        settings['para']='persist.rosen.disableddgr.enabled=1'
     args=['qemu-system-aarch64','-no-user-config','-nodefaults','-no-reboot',
           '-machine','virt,accel=hvf,gic-version=3','-cpu','host','-m',str(memory),
           '-smp',str(cores),'-kernel',runtime/'kernel','-initrd',work/'initrd',
@@ -258,8 +271,9 @@ def session(base,runtime,assets,*,test_monitor=False):
                 with socket.socket(socket.AF_UNIX) as channel:
                     channel.connect(str(work/'ctl'))
                     print('@screen '+str(work/'display.sock'),flush=True)
+                    send_lock=threading.Lock()
                     def send(data):
-                        channel.sendall((data+'\n').encode())
+                        with send_lock:channel.sendall((data+'\n').encode())
                     def inputs():
                         try:
                             pending=b''
@@ -270,11 +284,14 @@ def session(base,runtime,assets,*,test_monitor=False):
                                     return
                                 lines=(pending+data).split(b'\n')
                                 pending=lines.pop()
-                                if len(pending)>64:return
+                                if len(pending)>64:pending=b'invalid '
                                 for line in lines:
-                                    for payload,delay in gesture(line.decode('ascii'),width,height):
-                                        send(payload)
-                                        if delay:time.sleep(delay)
+                                    try:
+                                        for payload,delay in gesture(line.decode('ascii'),width,height):
+                                            send(payload)
+                                            if delay:time.sleep(delay)
+                                    except ValueError:
+                                        continue
                         except (OSError,ValueError):return
                     started=threading.Event()
                     def events():
@@ -286,7 +303,7 @@ def session(base,runtime,assets,*,test_monitor=False):
                                     print('@guest '+line,flush=True)
                                 if line=='state running':
                                     started.set()
-                                    if base.name=='pc':send('M 0 1 0')
+                                    if base.name=='pc' and os.getenv('MACMONY_QUALITY')!='compat':send('M 0 1 0')
                                 if line.startswith('hello '):
                                     send('N '+str(int(time.time()*1000)))
                                     print('@controls ready',flush=True)

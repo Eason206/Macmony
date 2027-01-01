@@ -24,7 +24,7 @@ final class Session: ObservableObject {
     init(_ device:String){
         self.device=device
         let prefs=UserDefaults.standard
-        quality=prefs.string(forKey:device+".quality") ?? "balanced"
+        quality=prefs.string(forKey:device+".displayQualityV2") ?? (device=="pc" ? "metal":"balanced")
         lite=prefs.object(forKey:device+".lite") as? Bool ?? true
         network=prefs.bool(forKey:device+".network")
         cpus=prefs.integer(forKey:device+".cpus")
@@ -49,7 +49,7 @@ final class Session: ObservableObject {
     var acceptsInput:Bool { controlsReady && (action != "preview" || guestKeys) }
     func saveSettings(_ cpu:Int,_ ram:Int,_ online:Bool,_ low:Bool,_ mode:String) {
         quality=mode
-        UserDefaults.standard.set(mode,forKey:device+".quality")
+        UserDefaults.standard.set(mode,forKey:device+".displayQualityV2")
         lite=low
         UserDefaults.standard.set(low,forKey:device+".lite")
         network=online
@@ -62,6 +62,7 @@ final class Session: ObservableObject {
         feedback=text
         DispatchQueue.main.asyncAfter(deadline:.now()+3) { if self.feedback==text { self.feedback="" } }
     }
+    private let inputQueue=DispatchQueue(label:"Macmony.input",qos:.userInteractive)
     private var inputSent=false
     private var firstSetup=false
     private var retryAfterShutdown=false
@@ -69,8 +70,16 @@ final class Session: ObservableObject {
     func send(_ command:String) {
         guard acceptsInput, let pipe=controlPipe,process?.isRunning==true else {return}
         inputSent=true
-        do { try pipe.fileHandleForWriting.write(contentsOf:Data((command+"\n").utf8)) }
-        catch { hint(L("按键通道已断开")) }
+        inputQueue.async { [weak self] in
+            do { try pipe.fileHandleForWriting.write(contentsOf:Data((command+"\n").utf8)) }
+            catch {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self,self.controlPipe === pipe else {return}
+                    self.controlsReady=false
+                    self.hint(L("按键通道已断开"))
+                }
+            }
+        }
     }
     func tap(_ x:CGFloat,_ y:CGFloat) {
         guard x>=0,y>=0,x<=1,y<=1 else {return}
@@ -153,28 +162,41 @@ final class Session: ObservableObject {
         }
         status=L("等待虚拟机画面…")
         let normal=action != "preview"
+        let mode=action
         DispatchQueue.global(qos:.userInitiated).async {
-            do {
-                let connection=try LocalDisplay(path:path,harmonyScanout:normal)
-                // Only one frame may wait on the UI. QEMU coalesces dirty regions
-                // until the next incremental request, including the final frame.
-                let available=DispatchSemaphore(value:1)
-                try connection.receive { image,visible in
-                    available.wait()
-                    DispatchQueue.main.async {
-                        defer {available.signal()}
-                        guard self.process === task else {return}
-                        if !self.hasPixels && visible {
-                            self.hasPixels=true
-                            if self.action != "preview" {self.status=L("已收到系统画面")}
+            for attempt in 0..<4 {
+                guard task.isRunning else {return}
+                do {
+                    let connection=try LocalDisplay(path:path,harmonyScanout:normal)
+                    // Only one frame may wait on the UI. QEMU coalesces dirty regions
+                    // until the next incremental request, including the final frame.
+                    let available=DispatchSemaphore(value:1)
+                    try connection.receive { image,visible in
+                        available.wait()
+                        DispatchQueue.main.async {
+                            defer {available.signal()}
+                            guard self.process === task else {return}
+                            if !self.hasPixels && visible {
+                                self.hasPixels=true
+                                if self.action != "preview" {self.status=L("已收到系统画面")}
+                            }
+                            self.trackScreen(visible,task:task)
+                            self.screen=image
                         }
-                        self.trackScreen(visible,task:task)
-                        self.screen=image
                     }
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    if self.process === task && task.isRunning {self.status=L("显示连接已中断")}
+                    return
+                } catch {
+                    guard task.isRunning else {return}
+                    if attempt<3 {
+                        Thread.sleep(forTimeInterval:0.25*Double(attempt+1))
+                        continue
+                    }
+                    DispatchQueue.main.async {
+                        if self.process === task && task.isRunning {
+                            self.status=L("显示连接已中断")
+                            self.waitingForDisplay=self.pc && mode != "preview"
+                        }
+                    }
                 }
             }
         }
@@ -320,7 +342,7 @@ final class Session: ObservableObject {
                         } else if line.hasPrefix("@guest ") {
                             let phase = String(line.dropFirst(7))
                             if phase=="pointer ready" {self.mouseAvailable=true}
-                            if phase=="state preparing" {self.status=L("正在挂载华为固件…")}
+                            if phase=="state preparing" {self.mouseAvailable=false;self.desktopReady=false;self.status=L("正在挂载华为固件…")}
                             if phase=="state starting" {self.status=L("正在启动 HarmonyOS…")}
                             if phase=="state running" {
                                 self.desktopReady=true
@@ -345,7 +367,7 @@ final class Session: ObservableObject {
                             if phase=="asleep 0" && self.status.hasPrefix(L("已息屏")) {self.status="HarmonyOS · "+self.model}
                             if phase=="state stopping" {self.status=L("正在关闭系统…")}
                             if phase.hasPrefix("error ") {self.status=String(phase.dropFirst(6))}
-                            if phase.hasPrefix("again ") {self.status=L("系统正在重试，请查看日志")}
+                            if phase.hasPrefix("again ") {self.mouseAvailable=false;self.desktopReady=false;self.status=L("系统正在重试，请查看日志")}
                             if parts.count==4 && parts[1]=="apps" {
                                 if parts[2]=="0" { self.firstSetup=true }
                                 self.status=L("正在准备系统应用 · 已安装 %d 个",Int(parts[2]) ?? 0)

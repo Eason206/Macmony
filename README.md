@@ -3,7 +3,7 @@
   <h1>Macmony</h1>
   <p>想在 Mac 上跑鸿蒙，就动手试了试。<br>I wanted to run HarmonyOS on a Mac, so I gave it a try.</p>
   <p>
-    <a href="https://github.com/Eason206/Macmony/releases/tag/v0.7.5"><strong>下载 v0.7.5 · Download v0.7.5</strong></a> ·
+    <a href="https://github.com/Eason206/Macmony/releases/tag/v0.7.6"><strong>下载 v0.7.6 · Download v0.7.6</strong></a> ·
     <a href="docs/DEVELOPMENT.md">自己编译 · Build from source</a> ·
     <a href="https://github.com/Eason206/Macmony/issues">提个 Issue · Report an issue</a>
   </p>
@@ -20,10 +20,10 @@
 
 第一次在 Mac 上看到 HarmonyOS 的开机动画，我以为这事差不多了。结果它就一直停在那儿。
 
-后来终于看到了橙色的小箭头。点一下，出来的是华为的「选择语言」。这个瞬间还挺开心的。
+后来终于看到了蓝色的小箭头。点一下，出来的是华为的「选择语言」。这个瞬间还挺开心的。
 
 > [!IMPORTANT]
-> 当前为 v0.7.5。这个版本修复鸿蒙电脑虚拟机首次设置卡在「连接网络」或激活页的问题：电脑固件没有手机那套 `sys_prod/etc/oobe` 目录，旧逻辑因此没有写入 `oobe_page.json`；现在会直接写入系统 overlay，跳过无法离线工作的 WLAN、华为账号、云空间、激活锁和「正在激活 / 激活异常」页面，保留欢迎、语言、地区、隐私声明和本地用户创建等页面；已卡住的数据盘重启后也会直接跳过激活页，不需要删除数据盘。界面对应 v0.7.2 加入的多语言支持：简体中文、繁體中文、English、日本語、한국어、Қазақша、Русский、Türkçe、Français、Кыргызча、Oʻzbekcha，其他语言回退英文。GPU 加速还没有做，软件渲染会慢一些。MateBook Pro 仍是实验性的。应用没有 Apple 公证。
+> **v0.7.6** 电脑版默认使用 MetalFX 放大画面。想试原生 2.5K，可以在虚拟机设置里切换，重启后生效。鸿蒙内部仍用 CPU 软件渲染，部分设备可能黑屏或卡住。应用尚未通过 Apple 公证。
 
 ### 怎么跑
 
@@ -31,7 +31,7 @@
 
 1. 打开 Macmony，左边选设备，点「下载并安装」。有匹配的华为完整更新包也可以直接选本地 ZIP。
 2. 等它从华为下载固件。能暂停、续传，切换设备也不影响进度。第一次开机还会从 iDroidmony 的 GitHub 发布页取大约 81 MB 的运行组件。
-3. 看到欢迎页，点下面的橙色按钮。默认离线，虚拟机要联网的话先在齿轮里打开，再重新启动。
+3. 看到欢迎页，点下面的蓝色按钮。默认离线，虚拟机要联网的话先在齿轮里打开，再重新启动。
 
 ### 目前试了这两台
 
@@ -66,10 +66,10 @@ Then I found out that getting past the CPU was only the beginning — the GPU wa
 
 The first time I saw the HarmonyOS boot animation on my Mac, I thought I was almost done. Then it just sat there.
 
-Eventually I saw the little orange arrow. I clicked it, and Huawei's "Choose your language" screen appeared. That moment made me pretty happy.
+Eventually I saw the little blue arrow. I clicked it, and Huawei's "Choose your language" screen appeared. That moment made me pretty happy.
 
 > [!IMPORTANT]
-> Current version: v0.7.5. This release fixes the HarmonyOS PC virtual machine getting stuck at the network or activation pages during first-time setup. The PC firmware lacks the phone’s `sys_prod/etc/oobe` directory, so the old logic never wrote `oobe_page.json`; Macmony now writes it directly into the system overlay and skips WLAN, Huawei Account, Cloud, the activation lock, and the “Activating / activation error” pages that cannot work offline, while keeping welcome, language, region, privacy statements, and local user creation. A data disk already stuck on the activation page will skip it after a restart; the disk does not need to be deleted. The interface includes the languages added in v0.7.2: Simplified Chinese, Traditional Chinese, English, Japanese, Korean, Қазақша, Русский, Türkçe, Français, Кыргызча, and Oʻzbekcha; other languages fall back to English. GPU acceleration is still not implemented, so software rendering is slow. MateBook Pro remains experimental. The app is not notarized by Apple.
+> **v0.7.6** uses MetalFX upscaling by default on the PC profile. You can select native 2.5K in VM settings and restart. HarmonyOS still renders on the CPU. Black screens and freezes can still occur. The app is not notarized by Apple.
 
 ### How to run
 
@@ -77,7 +77,7 @@ You need an Apple Silicon Mac running macOS 13 or later. Install QEMU (`brew ins
 
 1. Open Macmony, pick a device on the left, and click "Download and Install" (下载并安装). If you already have a matching full Huawei update package, you can choose the local ZIP instead.
 2. Let it download the firmware from Huawei. Downloads can be paused and resumed, and switching devices does not interrupt them. The first boot also downloads about 81 MB of runtime components from iDroidmony's GitHub releases.
-3. When the welcome screen appears, click the orange button below it. The VM is offline by default; to let it connect to the internet, turn networking on in the gear menu and restart it.
+3. When the welcome screen appears, click the blue button below it. The VM is offline by default; to let it connect to the internet, turn networking on in the gear menu and restart it.
 
 ### The two devices tested so far
 

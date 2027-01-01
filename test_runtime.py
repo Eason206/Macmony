@@ -291,7 +291,7 @@ class HuaweiGuestTests(unittest.TestCase):
                 self.assertIn('drmy.device.model='+model,config)
                 self.assertIn('drmy.dpi='+str(dpi),config)
                 self.assertIn('drmy.hz=60',config)
-                self.assertIn('drmy.para=persist.rosen.disableddgr.enabled=1',config)
+                self.assertEqual('drmy.para=persist.rosen.disableddgr.enabled=1' in config,name=='phone')
                 w,h=size.split('x')
                 self.assertIn(f'virtio-gpu-pci,xres={w},yres={h}',args)
                 self.assertIn('user,id=nic,restrict=on',args)
@@ -376,3 +376,22 @@ class DesktopModeTests(unittest.TestCase):
             self.assertEqual(list(gesture(line,1920,1200)),[('M '+line[6:],0)])
         for line in ['mouse 0 8000 1','mouse 1 3 1','mouse 2 60 0','mouse 3 1 1']:
             self.assertFalse(list(gesture(line,1920,1200)))
+
+
+    def test_compat_display(self):
+        from unittest.mock import patch
+        import os
+        from harmony_guest import display_for,gesture
+        with patch.dict(os.environ,{'MACMONY_QUALITY':'compat'}):
+            self.assertEqual(display_for('pc'),(1080,720,120))
+            self.assertEqual(list(gesture('point 32767 32767',1080,720)),[('T 0 1079 719',0)])
+
+    def test_native_2k5(self):
+        from harmony_guest import desktop_mode
+        for host,expected in [('1470x923',(2560,1608)),('1440x900',(2560,1600)),('1920x1080',(2560,1440)),('900x1440',(1600,2560)),('',(2560,1600))]:
+            self.assertEqual(desktop_mode(host,'sharp')[:2],expected)
+
+    def test_metal_source(self):
+        from harmony_guest import desktop_mode
+        self.assertEqual(desktop_mode('1470x923','metal')[:2],(1280,804))
+        self.assertEqual(desktop_mode('1920x1080','metal')[:2],(1280,720))
