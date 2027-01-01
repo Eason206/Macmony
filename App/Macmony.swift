@@ -24,8 +24,11 @@ final class Session: ObservableObject {
     init(_ device:String){
         self.device=device
         let prefs=UserDefaults.standard
-        quality=prefs.string(forKey:device+".displayQualityV2") ?? (device=="pc" ? "metal":"balanced")
+        let saved=prefs.string(forKey:device+".displayQualityV2")
+        quality=saved ?? (device=="pc" ? "metal":"balanced")
+        if quality=="venus" && !Self.supportsVenus {quality="metal"}
         lite=prefs.object(forKey:device+".lite") as? Bool ?? true
+        glass=prefs.object(forKey:device+".glass") as? Bool ?? (device=="pc")
         network=prefs.bool(forKey:device+".network")
         cpus=prefs.integer(forKey:device+".cpus")
         memory=prefs.integer(forKey:device+".memory")
@@ -33,10 +36,14 @@ final class Session: ObservableObject {
         if ![3072,4096,6144,8192].contains(memory){ memory=4096 }
     }
     static func defaultCores(for device:String)->Int { 2 }
+    static var supportsVenus:Bool {
+        guard #available(macOS 26,*) else {return false}
+        return FileManager.default.isExecutableFile(atPath:home.appendingPathComponent("runtimes/vee-11.1.4-7/bin/qemu-system-aarch64").path)
+            && FileManager.default.fileExists(atPath:assets.appendingPathComponent("venus/front.so").path)
+    }
     @Published var quality="balanced"
-    @Published var mouseAvailable=false
-    @Published var desktopReady=false
     @Published var lite=true
+    @Published var glass=false
     @Published var network=false
     @Published private(set) var sessionNetwork=false
     @Published var cpus=2
@@ -47,7 +54,9 @@ final class Session: ObservableObject {
     private var findingBack=false
     private var controlPipe:Pipe?
     var acceptsInput:Bool { controlsReady && (action != "preview" || guestKeys) }
-    func saveSettings(_ cpu:Int,_ ram:Int,_ online:Bool,_ low:Bool,_ mode:String) {
+    func saveSettings(_ cpu:Int,_ ram:Int,_ online:Bool,_ low:Bool,_ mode:String,_ material:Bool) {
+        glass=material
+        UserDefaults.standard.set(material,forKey:device+".glass")
         quality=mode
         UserDefaults.standard.set(mode,forKey:device+".displayQualityV2")
         lite=low
@@ -114,7 +123,17 @@ final class Session: ObservableObject {
             }
         }
     }
-    @Published var screen:CGImage?
+    // Frame delivery must not invalidate the launcher or the keyboard responder.
+    let frames=FrameFeed()
+    @Published private(set) var guestSize=CGSize.zero
+    var screen:CGImage? {
+        get {frames.image}
+        set {
+            let size=newValue.map {CGSize(width:$0.width,height:$0.height)} ?? .zero
+            if guestSize != size { guestSize=size }
+            frames.image=newValue
+        }
+    }
     @Published var displaying=false
     private var displayStarted:Date?
     private var waitingForFrame:Bool {
@@ -122,6 +141,8 @@ final class Session: ObservableObject {
         return Date().timeIntervalSince(start)>55 && !hasPixels
     }
     private var hasPixels=false
+    @Published var rendererFailed=false
+    @Published var frameStalled=false
     @Published var waitingForDisplay=false
     private var blackSince:TimeInterval?
     private func trackScreen(_ visible:Bool,task:Process) {
@@ -148,7 +169,7 @@ final class Session: ObservableObject {
         send("drag \(coord(from)) \(coord(to)) \(Int(duration*1000))")
     }
     private func connectDisplay(_ path:String, task:Process) {
-        guard !displaying, path.hasPrefix("/tmp/macmony-"), path.hasSuffix("/display.sock"),
+        guard !displaying, path.hasPrefix("/tmp/macmony-"), (path.hasSuffix("/display.sock") || path.hasSuffix("/venus.sock")),
               !path.contains("..") else {return}
         displaying=true
         displayStarted=Date()
@@ -273,6 +294,8 @@ final class Session: ObservableObject {
     func exists(_ name:String)->Bool { FileManager.default.fileExists(atPath:base.appendingPathComponent(name).path) }
     func start(_ mode:String, command:String="", zip:URL?=nil, retry:Bool=false) {
         guard !running else { return }
+        rendererFailed=false
+        frameStalled=false
         firstSetup=false;inputSent=false;retryUsed=retry;retryAfterShutdown=false
         let task = Process()
         task.executableURL = assets.appendingPathComponent("worker/worker")
@@ -296,7 +319,7 @@ final class Session: ObservableObject {
         var environment=ProcessInfo.processInfo.environment
         environment["MACMONY_CPUS"]=String(cpus)
         environment["MACMONY_RAM"]=String(memory)
-        mouseAvailable=false;desktopReady=false
+        environment["MACMONY_GLASS"]=pc && glass ? "1":"0"
         environment["MACMONY_QUALITY"]=quality
         sessionNetwork = network && ["install","boot"].contains(mode)
         environment["MACMONY_LITE"]=lite && !pc ? "1":"0"
@@ -337,15 +360,26 @@ final class Session: ObservableObject {
                             self.progress=n/total
                             self.rate = parts.count>3 ? Double(parts[3]) ?? -1 : -1
                             self.status=String(format:L("正在下载   %.2f / %.2f GB"),n/1e9,total/1e9)
+                        } else if parts.first=="@renderer",parts.count==2,let pid=Int32(parts[1]),self.pc {
+                            // Hide the auxiliary Cocoa GL window, never the Macmony launcher.
+                            let path=home.appendingPathComponent("runtimes/vee-11.1.4-7/bin/qemu-system-aarch64").path
+                            for delay in [0.2,1.0,3.0] {
+                                DispatchQueue.main.asyncAfter(deadline:.now()+delay) {
+                                    guard self.process === task,let child=NSRunningApplication(processIdentifier:pid),
+                                          child.executableURL?.path==path else {return}
+                                    child.hide()
+                                }
+                            }
                         } else if line.hasPrefix("@screen ") {
                             self.connectDisplay(String(line.dropFirst(8)),task:task)
                         } else if line.hasPrefix("@guest ") {
                             let phase = String(line.dropFirst(7))
-                            if phase=="pointer ready" {self.mouseAvailable=true}
-                            if phase=="state preparing" {self.mouseAvailable=false;self.desktopReady=false;self.status=L("正在挂载华为固件…")}
+                            if phase=="renderer-failed" {self.rendererFailed=true}
+                            if phase=="unresponsive" {self.frameStalled=true}
+                            if ["resumed","state preparing","state stopping","asleep 1"].contains(phase) || phase.hasPrefix("again ") {self.frameStalled=false}
+                            if phase=="state preparing" {self.status=L("正在挂载华为固件…")}
                             if phase=="state starting" {self.status=L("正在启动 HarmonyOS…")}
                             if phase=="state running" {
-                                self.desktopReady=true
                                 self.status="HarmonyOS · "+self.model
                                 // A fresh PC installation can leave the display black after
                                 // bootanimation exits. Retry only an untouched first boot.
@@ -367,7 +401,7 @@ final class Session: ObservableObject {
                             if phase=="asleep 0" && self.status.hasPrefix(L("已息屏")) {self.status="HarmonyOS · "+self.model}
                             if phase=="state stopping" {self.status=L("正在关闭系统…")}
                             if phase.hasPrefix("error ") {self.status=String(phase.dropFirst(6))}
-                            if phase.hasPrefix("again ") {self.mouseAvailable=false;self.desktopReady=false;self.status=L("系统正在重试，请查看日志")}
+                            if phase.hasPrefix("again ") {self.status=L("系统正在重试，请查看日志")}
                             if parts.count==4 && parts[1]=="apps" {
                                 if parts[2]=="0" { self.firstSetup=true }
                                 self.status=L("正在准备系统应用 · 已安装 %d 个",Int(parts[2]) ?? 0)
@@ -420,6 +454,15 @@ final class Session: ObservableObject {
                 }
             }
         }
+    }
+    func restartAfterStall() {
+        guard pc,process?.isRunning==true else {return}
+        if rendererFailed {
+            quality="metal"
+            UserDefaults.standard.set(quality,forKey:device+".displayQualityV2")
+        }
+        stop()
+        retryAfterShutdown=true
     }
     func stop(){
         retryAfterShutdown=false

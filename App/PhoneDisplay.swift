@@ -7,12 +7,14 @@ enum ScreenError:Error { case disconnected, protocolMismatch }
 
 final class LocalDisplay {
     private let fd:Int32
+    private let nativeStream:Bool
     private let harmonyScanout:Bool
     init(path:String,harmonyScanout:Bool=true) throws {
+        nativeStream=path.hasSuffix("/venus.sock")
         self.harmonyScanout=harmonyScanout
         fd = socket(AF_UNIX,SOCK_STREAM,0)
         guard fd>=0 else { throw ScreenError.disconnected }
-        var timeout=timeval(tv_sec:12,tv_usec:0)
+        var timeout=timeval(tv_sec:nativeStream ? 180 : 12,tv_usec:0)
         setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,socklen_t(MemoryLayout<timeval>.size))
         var addr=sockaddr_un()
         addr.sun_family=sa_family_t(AF_UNIX)
@@ -50,7 +52,44 @@ final class LocalDisplay {
         guard count==data.count else { throw ScreenError.disconnected }
     }
     func number(_ n:Int) throws -> Int { try read(n).reduce(0){$0*256+Int($1)} }
+    // Venus and QEMU's VNC backend cannot own the same display. The guest
+    // compositor forwards the latest RGBX frame over a private virtio port.
+    private func receiveNative(_ deliver:(CGImage,Bool)->Void) throws {
+        let space=CGColorSpaceCreateDeviceRGB()
+        let flags=CGBitmapInfo.byteOrder32Big.union(CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipLast.rawValue))
+        while true {
+            let header=try read(16)
+            func field(_ i:Int)->Int {
+                header[i..<i+4].reversed().reduce(0){$0*256+Int($1)}
+            }
+            let w=field(4),h=field(8),n=field(12)
+            guard field(0)==0x5852474d,(1...4096).contains(w),(1...4096).contains(h),
+                  w*h<=4096*2160,n==w*h*4 else {throw ScreenError.protocolMismatch}
+            var data=Data(count:n)
+            try data.withUnsafeMutableBytes { buf in
+                var pos=0
+                while pos<n {
+                    let got=Darwin.read(fd,buf.baseAddress!+pos,n-pos)
+                    if got<0 && errno==EINTR {continue}
+                    guard got>0 else {throw ScreenError.disconnected}
+                    pos+=got
+                }
+            }
+            guard let provider=CGDataProvider(data:data as CFData),
+                  let image=CGImage(width:w,height:h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,
+                     space:space,bitmapInfo:flags,provider:provider,decode:nil,shouldInterpolate:true,intent:.defaultIntent)
+                else {throw ScreenError.protocolMismatch}
+            let visible=data.withUnsafeBytes { (buf:UnsafeRawBufferPointer)->Bool in
+                for i in stride(from:0,to:n-3,by:388) {
+                    if buf[i]>12 || buf[i+1]>12 || buf[i+2]>12 {return true}
+                }
+                return false
+            }
+            deliver(image,visible)
+        }
+    }
     func receive(_ deliver:(CGImage,Bool)->Void) throws {
+        if nativeStream {return try receiveNative(deliver)}
         let version=Array("RFB 003.008\n".utf8)
         guard try read(12)==version else {throw ScreenError.protocolMismatch}
         try send(version)
@@ -105,6 +144,22 @@ final class LocalDisplay {
                     continue
                 }
                 guard encoding==0, x+rw<=w,y+rh<=h, rw>0,rh>0 else { throw ScreenError.protocolMismatch }
+                if x==0 && rw==w {
+                    // A full-width rectangle is contiguous. Read it into the
+                    // backing store directly instead of allocating a second frame.
+                    if y==0 && rh==h {pixels=Data(count:w*h*4)}
+                    try pixels.withUnsafeMutableBytes { (dst:UnsafeMutableRawBufferPointer) in
+                        var pos=y*w*4
+                        let end=(y+rh)*w*4
+                        while pos<end {
+                            let n=Darwin.read(fd,dst.baseAddress!+pos,end-pos)
+                            if n<0 && errno==EINTR {continue}
+                            guard n>0 else {throw ScreenError.disconnected}
+                            pos+=n
+                        }
+                    }
+                    continue
+                }
                 let raw=try read(rw*rh*4)
                 pixels.withUnsafeMutableBytes { dst in raw.withUnsafeBytes { src in
                     for row in 0..<rh {
@@ -134,7 +189,6 @@ final class LocalDisplay {
 }
 
 struct PhoneDisplay: View {
-    @State private var gpuFailed=false
     @ObservedObject var session:Session
     @Binding var settings:Bool
     @State private var started:Date?
@@ -148,13 +202,7 @@ struct PhoneDisplay: View {
                 ZStack {
                     ZStack {
                         Color.black
-                        if let image=session.screen {
-                            if session.action=="preview" || gpuFailed {
-                                Image(decorative:image,scale:1).resizable().interpolation(.high).scaledToFit()
-                            } else {
-                                MetalDisplay(frame:image,failed:$gpuFailed).allowsHitTesting(false)
-                            }
-                        }
+                        GuestFrame(feed:session.frames,preview:session.action=="preview").allowsHitTesting(false)
                     }.frame(width:layout.display.width,height:layout.display.height)
                      .clipShape(RoundedRectangle(cornerRadius:layout.radius,style:.circular))
                      .contentShape(RoundedRectangle(cornerRadius:layout.radius,style:.circular))
@@ -198,26 +246,20 @@ struct PhoneDisplay: View {
 }
 
 struct ComputerDisplay: View {
-    @State private var gpuFailed=false
     @ObservedObject var session:Session
     @Binding var settings:Bool
     let full:Bool
+    @State private var confirmRestart=false
     private var panel:some View {
         GeometryReader { geo in
-            let w=CGFloat(session.screen?.width ?? 1440)
-            let h=CGFloat(session.screen?.height ?? 960)
+            let w=max(1,session.guestSize.width)
+            let h=max(1,session.guestSize.height)
             let scale=min(geo.size.width/w,geo.size.height/h)
             // Keep the guest and the input surface coincident, including on display changes.
             let fill=full
             ZStack {
                 Color.black
-                if let image=session.screen {
-                    if session.action=="preview" || gpuFailed {
-                        Image(decorative:image,scale:1).resizable().interpolation(.high)
-                    } else {
-                        MetalDisplay(frame:image,failed:$gpuFailed).allowsHitTesting(false)
-                    }
-                }
+                GuestFrame(feed:session.frames,preview:session.action=="preview").allowsHitTesting(false)
                 DesktopPanel(session:session)
                 if session.waitingForDisplay {
                     VStack(spacing:14) {
@@ -230,6 +272,19 @@ struct ComputerDisplay: View {
             .frame(width:fill ? geo.size.width : scale*w,height:fill ? geo.size.height : scale*h)
             .frame(maxWidth:.infinity,maxHeight:.infinity)
         }.background(.black)
+        .overlay(alignment:.top) {
+            if session.rendererFailed || session.frameStalled {
+                HStack {
+                    Text(session.rendererFailed ? "Vulkan 渲染进程已退出。" : "连续点击后，虚拟机已超过 8 秒没有新画面。")
+                    Button(session.rendererFailed ? "切回 MetalFX 并重启…":"重启…"){confirmRestart=true}
+                    Button("关闭提示"){session.frameStalled=false;session.rendererFailed=false}
+                }.padding(12).background(.regularMaterial,in:RoundedRectangle(cornerRadius:12)).padding()
+            }
+        }
+        .alert("重新启动 MateBook？",isPresented:$confirmRestart){
+            Button("取消",role:.cancel){}
+            Button("重启"){session.restartAfterStall()}
+        } message:{Text("保留数据盘，未保存的内容可能丢失。")}
     }
     var body:some View {
         VStack(spacing:0){
@@ -243,6 +298,25 @@ struct ComputerDisplay: View {
                     Button("设置"){settings=true}
                     Button("停止"){session.stop()}
                 }.padding(12)
+            }
+        }
+    }
+}
+
+final class FrameFeed:ObservableObject {
+    @Published var image:CGImage?
+}
+
+private struct GuestFrame: View {
+    @ObservedObject var feed:FrameFeed
+    let preview:Bool
+    @State private var failed=false
+    var body: some View {
+        if let image=feed.image {
+            if preview || failed {
+                Image(decorative:image,scale:1).resizable().interpolation(.high)
+            } else {
+                MetalDisplay(frame:image,failed:$failed)
             }
         }
     }

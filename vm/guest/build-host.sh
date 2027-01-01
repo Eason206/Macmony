@@ -33,6 +33,14 @@ ratio='const.sys.dfx.appfreeze.timeout_unit_time_ratio='
 exception=r'hiviewdfx.appfreeze.filter_bundle_name=com.ohos.sceneboard\n'
 assert code.count(ratio+'10')==1 and code.count(exception)==1
 code=code.replace(ratio+'10',ratio+'3000').replace(exception,'')
+# Make the MateBook keyboard discoverable during the initial device scan.
+# Keep the lazy host-side fallback for phones and older guests.
+assert code.count('inputs(c);')==1
+code=code.replace('inputs(c);',r'inputs(c); if(c.get("device.model")=="HAD-W24" && input[2]<0){ input[2]=input_device(2,"msh keyboard","PROP=0\nEV=100003\nKEY=1ffffffffffffff ffffffffffffffff ffffffffffffffff fffffffffffffffe\n"); }')
+# The desktop can explicitly request the firmware's full glass material.
+material='c.get("rows").empty()||careful>0?"2":c.get("glass","1")'
+assert code.count(material)==1
+code=code.replace(material,'c.get("device.model")=="HAD-W24" ? c.get("glass","2") : ('+material+')')
 old='std::min(W,H)*160/360'
 assert code.count(old)==1
 code=code.replace(old,'c.num("dpi",std::min(W,H)*160/360)')
@@ -61,6 +69,15 @@ p.write_text(code)
 # HAD-W24 sys_prod is an ext-family image. Keep it read-only like EROFS.
 host=Path("ios/guest/host.cc")
 src=host.read_text()
+# Graphics buffers and sync fences are passed via SCM_RIGHTS. The default
+# 10-datagram queue stalls bursts before the receiving Binder call is queued.
+# Apply inside Linux only, before any HarmonyOS processes create sockets.
+network_init='swap(); net();'
+assert src.count(network_init)==1
+src=src.replace(network_init,network_init+'''
+  const char *queue="/proc/sys/net/unix/max_dgram_qlen";
+  if (std::atoi(read_file(queue).c_str())<4096) put(queue,"4096");
+  say("display IPC queue: %s", read_file(queue).c_str());''')
 mount='need(p,(std::string("/fw/")+p).c_str(),"erofs",MS_RDONLY,nullptr)'
 assert src.count(mount)==1
 fs='(conf.get("device.model")=="HAD-W24" && !strcmp(p,"sys_prod")) ? "ext4" : "erofs"'

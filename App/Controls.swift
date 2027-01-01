@@ -5,12 +5,14 @@ struct VMSettings: View {
     @Environment(\.dismiss) private var dismiss
     @State private var cores:Int
     @State private var ram:Int
+    @State private var glass:Bool
     @State private var quality:String
     @State private var lite:Bool
     @State private var network:Bool
     init(session:Session){
         self.session=session
         _cores=State(initialValue:session.cpus)
+        _glass=State(initialValue:session.glass)
         _quality=State(initialValue:session.quality)
         _lite=State(initialValue:session.lite)
         _network=State(initialValue:session.network)
@@ -29,11 +31,22 @@ struct VMSettings: View {
                 }
                 if session.pc {
                     Picker("显示清晰度",selection:$quality) {
+                        if Session.supportsVenus { Text("Vulkan → Metal · 实验性").tag("venus") }
                         Text("兼容 · 1080 × 720 · 触控").tag("compat")
                         Text("流畅 · 最高 1440 × 720").tag("lite")
                         Text("均衡 · 最高 1600 × 1000").tag("balanced")
                         Text("MetalFX · 2.5K 超分").tag("metal")
                         Text("原生 2.5K · 长边 2560 像素").tag("sharp")
+                    }
+                }
+                if session.pc {
+                    if quality=="venus" {
+                        Text("实验驱动可能出现花屏或在登录时退出。遇到问题请切回 MetalFX。")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Toggle("完整玻璃效果（实验性）",isOn:$glass)
+                    if glass {
+                        Text("增加渲染负载，可能导致卡顿或黑屏。").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if !session.pc { Toggle("流畅模式（480 × 1080）",isOn:$lite) }
@@ -46,10 +59,10 @@ struct VMSettings: View {
             Text("设置仅适用于这台虚拟机，停止后再次启动生效。").font(.callout).foregroundStyle(.secondary)
             Divider()
             HStack {
-                Button("恢复默认"){cores=Session.defaultCores(for:session.device);ram=4096;network=false;lite=true;quality=session.pc ? "metal":"balanced"}
+                Button("恢复默认"){cores=Session.defaultCores(for:session.device);ram=4096;network=false;lite=true;glass=false;quality=session.pc ? "metal":"balanced"}
                 Spacer()
                 Button("取消"){dismiss()}.keyboardShortcut(.cancelAction)
-                Button("保存"){session.saveSettings(cores,ram,network,lite,quality);dismiss()}.keyboardShortcut(.defaultAction)
+                Button("保存"){session.saveSettings(cores,ram,network,lite,quality,glass);dismiss()}.keyboardShortcut(.defaultAction)
             }
         }.padding(24).frame(width:410)
     }

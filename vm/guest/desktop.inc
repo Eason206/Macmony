@@ -3,6 +3,14 @@
 // overlay; Huawei's mounted images remain read-only.
 static void macmony_pc_drivers() {
     using std::string;
+    const string gl="vendor/lib64/passthrough/";
+    // Software graphics only. The Venus adapter has its own Vulkan front.
+    const auto adapter=read_file("/pc-vulkan.so");
+    if(!adapter.empty())write_file(gen(gl+"vulkan.msh.so"),adapter,0755);
+    // Use Mesa's CL_PLATFORM_NOT_FOUND_KHR response instead of calling
+    // the physical GPU loader on a VM with no OpenCL device.
+    mkdirs(gen(gl));
+    link_to(gen(gl+"libOpenCL_impl.so"),"libEGL_impl.so");
     const string directory = "vendor/etc/vulkan/icd.d";
     const auto icd=read_file("/g/files/"+directory+"/vulkan_driver_v200.json");
     if(!icd.empty()) {
@@ -58,6 +66,8 @@ static void macmony_pc_drivers() {
         changes[range.first]={range.second,firmware.substr(it->second.first,it->second.second)};
     }
     for(auto &[at,r]:changes)cfg.replace(at,r.first,r.second);
+    auto atGL=cfg.find("\"export MESA_LOG_FILE ");
+    if(!adapter.empty() && atGL!=string::npos)cfg.insert(atGL,"\"export LIBGL_ALWAYS_SOFTWARE true\", ");
     if(!cfg.empty())write_file(gen(hosts),cfg);
     say("Macmony PC: %zu driver mappings",changes.size());
 }

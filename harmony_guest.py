@@ -61,15 +61,20 @@ def install(archive,dest):
         stage.rename(dest)
 
 
-def initrd(assets,device):
+def initrd(assets,device,venus=False):
     # A combined update may retain the existing phone guest while upgrading
     # the PC mount driver. Standard source builds use a shared guest.
     pc=assets/'guest-pc'
     files=pc if device=='pc' and pc.is_dir() else assets/'guest'
+    if venus:files=assets/'venus'
     if (files/'source-revision').read_text().strip()!=SOURCE:
         raise ValueError('Linux 启动组件版本不符')
     records=[(d,0o40755,b'') for d in ('dev','proc','sys')]
     records.append(('init',0o100755,(files/'host').read_bytes()))
+    if venus:
+        records.append(('front.so',0o100755,(files/'front.so').read_bytes()))
+    elif device=='pc' and (files/'pc-vulkan.so').is_file():
+        records.append(('pc-vulkan.so',0o100755,(files/'pc-vulkan.so').read_bytes()))
     return gzip.compress(cpio(records),mtime=0)
 
 
@@ -116,7 +121,7 @@ def desktop_mode(value,quality="balanced"):
         return fallback
     if not (320<=w<=16384 and 320<=h<=16384):
         return fallback
-    if quality=='metal':
+    if quality in ('metal','venus'):
         x,y,_=desktop_mode(value,'sharp')
         x,y=max(320,round(x/32)*16),max(320,round(y/4)*2)
         return x,y,max(100,round(min(x,y)/6))
@@ -146,19 +151,22 @@ def display_for(device):
     return DISPLAY[device]
 
 
-def command(base, runtime, work, memory, cores, online=False):
+def command(base, runtime, work, memory, cores, online=False, venus=None):
     width,height,dpi=display_for(base.name)
     if memory not in (3072,4096,6144,8192) or cores not in (2,4,6,8):
         raise ValueError('虚拟机配置错误')
     zone=Path('/etc/localtime').resolve().as_posix().partition('/zoneinfo/')[2]
     if not zone or not all(ch.isalnum() or ch in '/_+.-' for ch in zone):
         zone='UTC'
-    settings={'w':width,'h':height,'dpi':dpi,'hz':60,'apps':'all','glass':0,
+    glass=base.name=='pc' and os.getenv('MACMONY_GLASS')=='1'
+    settings={'w':width,'h':height,'dpi':dpi,'hz':60,'apps':'all','glass':0 if glass else 2,
               'device.model':'HBN-AL10' if base.name=='phone' else 'HAD-W24',
-              'battery':100,'charging':4,'slow':1,'anim':0,'zone':zone}
+              'battery':100,'charging':4,'slow':1,'anim':int(glass),'zone':zone}
     # Avoid stalls in the default software Vulkan buffer queue.
     if base.name=='phone' or max(width,height)==2560 or os.getenv('MACMONY_QUALITY')=='metal':
         settings['para']='persist.rosen.disableddgr.enabled=1'
+    if venus:
+        settings.update(rows='256,256,256,256,256',anim=1,para='persist.rosen.disableddgr.enabled=1')
     args=['qemu-system-aarch64','-no-user-config','-nodefaults','-no-reboot',
           '-machine','virt,accel=hvf,gic-version=3','-cpu','host','-m',str(memory),
           '-smp',str(cores),'-kernel',runtime/'kernel','-initrd',work/'initrd',
@@ -179,6 +187,16 @@ def command(base, runtime, work, memory, cores, online=False):
     for name,backend in [('ctl',f'socket,path={work}/ctl,server=on,wait=off'),('snd','null')]:
         args.extend(['-chardev',f'{backend},id={name}','-device',
                      f'virtserialport,chardev={name},name=moe.n4tsu.droidmony.{name}'])
+    if venus:
+        args[0]=venus/'bin/qemu-system-aarch64'
+        args[args.index('-machine')+1]='virt,gic-version=3'
+        args[args.index('-display')+1]='cocoa,gl=on'
+        idx=args.index('-vnc')
+        args[idx:idx+2]=['-accel','hvf,ipa-granule=4k']
+        args[args.index(f'virtio-gpu-pci,xres={width},yres={height}')]=(
+            f'virtio-gpu-gl-pci,blob=true,venus=true,hostmem=2G,xres={width},yres={height}')
+        args.extend(['-chardev',f'socket,id=mirror,path={work}/venus.sock,server=on,wait=off',
+                     '-device','virtserialport,chardev=mirror,name=macmony.screen'])
     return args
 
 
@@ -234,11 +252,62 @@ def gesture(line,width,height):
     yield 'U 0',.02
 
 
+class FrameWatch:
+    """Probe only after clicks. A static desktop alone is not a fault."""
+    def __init__(self):
+        self.lock=threading.Lock()
+        self.frames=None
+        self.reset()
+
+    def reset(self):
+        with self.lock:
+            self.clicks=0
+            self.warning=False
+            self.next_probe=None
+
+    def click(self,now):
+        with self.lock:
+            if not self.clicks:
+                self.first=now
+                self.next_probe=now
+            self.clicks+=1
+
+    def probe(self,now):
+        with self.lock:
+            if self.next_probe is None or now<self.next_probe:return False
+            self.next_probe=now+2
+            return True
+
+    def sample(self,count,now):
+        with self.lock:
+            previous,self.frames=self.frames,count
+            if previous is not None and count!=previous:
+                notify=self.warning
+                self.clicks=0
+                self.warning=False
+                self.next_probe=None
+                if notify:return 'resumed'
+            elif self.clicks>=2 and now-self.first>=8 and not self.warning:
+                self.warning=True
+                return 'unresponsive'
+            elif self.clicks==1 and now-self.first>=10:
+                self.clicks=0
+                self.next_probe=None
+
+
 def session(base,runtime,assets,*,test_monitor=False):
     base=Path(base).resolve()
     runtime=Path(runtime).resolve()
     os.environ['PATH']='/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
-    if not shutil.which('qemu-system-aarch64'):
+    venus=None
+    env=os.environ.copy()
+    if base.name=='pc' and os.getenv('MACMONY_QUALITY')=='venus':
+        venus=runtime.parent/'vee-11.1.4-7'
+        if not all((venus/p).is_file() for p in ['bin/qemu-system-aarch64','libexec/virgl_render_server','lib/libMoltenVK.dylib']):
+            raise RuntimeError('未找到 Venus 组件，请在显示设置中切回 MetalFX')
+        env.update(RENDER_SERVER_EXEC_PATH=str(venus/'libexec/virgl_render_server'),
+                   DYLD_FALLBACK_LIBRARY_PATH=str(venus/'lib'),MVK_CONFIG_LOG_LEVEL='1')
+    if not venus and not shutil.which('qemu-system-aarch64'):
         raise RuntimeError('未找到 QEMU，请先安装 Homebrew 的 qemu 软件包')
     width,height,_=display_for(base.name)
     ram=int(os.getenv('MACMONY_RAM','4096'))
@@ -250,30 +319,33 @@ def session(base,runtime,assets,*,test_monitor=False):
             raise RuntimeError('该设备已有虚拟机正在运行') from exc
         make_disk(runtime/'data.sparse',base/'compat-data.img')
         work=Path(tmp)
-        (work/'initrd').write_bytes(initrd(assets,base.name))
-        args=command(base,runtime,work,ram,cores,os.getenv('MACMONY_NETWORK')=='1')
+        (work/'initrd').write_bytes(initrd(assets,base.name,bool(venus)))
+        args=command(base,runtime,work,ram,cores,os.getenv('MACMONY_NETWORK')=='1',venus)
+        screen=work/('venus.sock' if venus else 'display.sock')
         if test_monitor:
             args.extend(['-qmp',f'unix:{work}/monitor,server=on,wait=off'])
             print('Diagnostic directory',tmp,flush=True)
         print('正在启动 HarmonyOS · 兼容运行时',flush=True)
         with (base/'harmony.log').open('wb') as log:
-            vm=subprocess.Popen(args,start_new_session=True,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
+            vm=subprocess.Popen(args,env=env,start_new_session=True,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
             stopping=threading.Event()
             previous=signal.signal(signal.SIGTERM,lambda *_:stopping.set())
             try:
                 for _ in range(200):
                     if vm.poll() is not None or stopping.is_set():break
-                    if (work/'ctl').exists() and (work/'display.sock').exists():break
+                    if (work/'ctl').exists() and screen.exists():break
                     time.sleep(.05)
                 if stopping.is_set():return 0
                 if vm.poll() is not None or not (work/'ctl').exists():
                     raise RuntimeError('虚拟机启动失败，请检查设备目录下的 harmony.log')
                 with socket.socket(socket.AF_UNIX) as channel:
                     channel.connect(str(work/'ctl'))
-                    print('@screen '+str(work/'display.sock'),flush=True)
+                    if venus:print('@renderer '+str(vm.pid),flush=True)
+                    print('@screen '+str(screen),flush=True)
                     send_lock=threading.Lock()
                     def send(data):
                         with send_lock:channel.sendall((data+'\n').encode())
+                    watch=FrameWatch()
                     def inputs():
                         try:
                             pending=b''
@@ -287,6 +359,10 @@ def session(base,runtime,assets,*,test_monitor=False):
                                 if len(pending)>64:pending=b'invalid '
                                 for line in lines:
                                     try:
+                                        if line.startswith(b"key "):keyboard_used.set()
+                                        if line==b'lift' and started.is_set() and base.name=='pc':
+                                            watch.click(time.monotonic())
+                                            send('F')
                                         for payload,delay in gesture(line.decode('ascii'),width,height):
                                             send(payload)
                                             if delay:time.sleep(delay)
@@ -294,22 +370,43 @@ def session(base,runtime,assets,*,test_monitor=False):
                                         continue
                         except (OSError,ValueError):return
                     started=threading.Event()
+                    keyboard_used=threading.Event()
                     def events():
                         with channel.makefile('rb') as stream:
                             for raw in stream:
                                 if raw.startswith(b'film'):continue
                                 line=raw[:512].decode(errors='replace').strip()
+                                if line.startswith('frames '):
+                                    if line[7:].isdigit():
+                                        change=watch.sample(int(line[7:]),time.monotonic())
+                                        if change:print('@guest '+change,flush=True)
+                                    continue
+                                if line.startswith(('state preparing','state stopping','again ','asleep 1')):
+                                    watch.reset()
                                 if line.startswith(('pointer ready','state ','error ','apps ','again ','frames ','asleep ','reveal','hello ')):
                                     print('@guest '+line,flush=True)
                                 if line=='state running':
+                                    # The guest attaches its keyboard on the first K event.
+                                    # A release with no preceding press produces no character.
+                                    if base.name=='pc' and not keyboard_used.is_set():
+                                        send('K 42 0')
+                                        keyboard_used.set()
                                     started.set()
-                                    if base.name=='pc' and os.getenv('MACMONY_QUALITY')!='compat':send('M 0 1 0')
                                 if line.startswith('hello '):
                                     send('N '+str(int(time.time()*1000)))
                                     print('@controls ready',flush=True)
                     for job in (events,inputs):threading.Thread(target=job,daemon=True).start()
+                    renderer_failed=False
                     deadline=time.monotonic()+150
                     while vm.poll() is None and not stopping.wait(1):
+                        if venus and not renderer_failed:
+                            with (base/'harmony.log').open('rb') as diagnostics:
+                                diagnostics.seek(max(0,os.fstat(diagnostics.fileno()).st_size-65536))
+                                renderer_failed=b'DIED on signal' in diagnostics.read()
+                            if renderer_failed:print('@guest renderer-failed',flush=True)
+                        if watch.probe(time.monotonic()):
+                            try:send('F')
+                            except OSError:break
                         if deadline and time.monotonic()>deadline and not started.is_set():
                             print('@guest stalled',flush=True)
                             deadline=None

@@ -12,6 +12,22 @@ final class DisplayGPU {
     private var output: MTLTexture?
     private var scaler: MTLFXSpatialScaler?
     private var size = [Int]()
+    // Completion handlers run on a Metal queue. Only completed uploads
+    // are reusable, even when the window changes size mid-frame.
+    private let poolLock=NSLock()
+    private var idle=[MTLBuffer]()
+    private func takeUpload(_ length:Int)->MTLBuffer? {
+        poolLock.lock()
+        let candidate=idle.popLast()
+        poolLock.unlock()
+        if let candidate,candidate.length>=length {return candidate}
+        return device.makeBuffer(length:length,options:.storageModeShared)
+    }
+    private func recycle(_ upload:MTLBuffer) {
+        poolLock.lock()
+        if idle.count<2 {idle.append(upload)}
+        poolLock.unlock()
+    }
     var usesFX: Bool { scaler != nil }
 
     init?() {
@@ -60,8 +76,10 @@ final class DisplayGPU {
             input=device.makeTexture(descriptor:i)
             if input != nil {size=key}
         }
-        guard let src=input,let upload=device.makeBuffer(bytes:bytes,length:image.bytesPerRow*h,options:.storageModeShared),
+        guard let src=input,let upload=takeUpload(image.bytesPerRow*h),
               let copy=cmd.makeBlitCommandEncoder() else {return nil}
+        memcpy(upload.contents(),bytes,image.bytesPerRow*h)
+        cmd.addCompletedHandler { [weak self] _ in self?.recycle(upload) }
         copy.copy(from:upload,sourceOffset:0,sourceBytesPerRow:image.bytesPerRow,sourceBytesPerImage:image.bytesPerRow*h,
                   sourceSize:MTLSize(width:w,height:h,depth:1),to:src,destinationSlice:0,destinationLevel:0,destinationOrigin:MTLOrigin())
         copy.endEncoding()
@@ -96,13 +114,37 @@ struct MetalDisplay:NSViewRepresentable {
         let renderer=DisplayGPU()
         var image:CGImage?
         var onError:(()->Void)?
+        private var inFlight=0
+        private var pending=false
+        private var missedDrawables=0
         override func draw(_ dirtyRect:NSRect) {
-            guard let renderer,let image,let drawable=currentDrawable else {return}
+            guard let renderer,let image,window != nil,!bounds.isEmpty else {return}
+            guard inFlight<2 else {pending=true;return}
+            pending=false
+            guard let drawable=currentDrawable else {
+                // A display change can invalidate a drawable even though the
+                // guest is idle and no new frame will arrive to trigger a draw.
+                missedDrawables+=1
+                let attempt=missedDrawables
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.1) { [weak self] in
+                    guard let self,self.missedDrawables==attempt else {return}
+                    if attempt>=5 {self.onError?()} else {self.needsDisplay=true}
+                }
+                return
+            }
+            missedDrawables=0
             guard let cmd=renderer.encode(image,into:drawable.texture) else {
                 DispatchQueue.main.async {self.onError?()};return
             }
+            inFlight+=1
             cmd.addCompletedHandler { [weak self] buffer in
-                if buffer.status == .error {DispatchQueue.main.async {self?.onError?()}}
+                let failed=buffer.status == .error
+                DispatchQueue.main.async {
+                    guard let self else {return}
+                    self.inFlight-=1
+                    if failed {self.onError?()}
+                    else if self.pending {self.needsDisplay=true}
+                }
             }
             cmd.present(drawable);cmd.commit()
         }

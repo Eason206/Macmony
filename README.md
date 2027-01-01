@@ -3,7 +3,7 @@
   <h1>Macmony</h1>
   <p>想在 Mac 上跑鸿蒙，就动手试了试。<br>I wanted to run HarmonyOS on a Mac, so I gave it a try.</p>
   <p>
-    <a href="https://github.com/Eason206/Macmony/releases/tag/v0.7.6"><strong>下载 v0.7.6 · Download v0.7.6</strong></a> ·
+    <a href="https://github.com/Eason206/Macmony/releases/tag/v1.0.0"><strong>下载 v1.0.0 · Download v1.0.0</strong></a> ·
     <a href="docs/DEVELOPMENT.md">自己编译 · Build from source</a> ·
     <a href="https://github.com/Eason206/Macmony/issues">提个 Issue · Report an issue</a>
   </p>
@@ -22,8 +22,14 @@
 
 后来终于看到了蓝色的小箭头。点一下，出来的是华为的「选择语言」。这个瞬间还挺开心的。
 
+### 1.0，终于能把壁纸看清了
+
+之前 MateBook 能开机，能看到密码框，偏偏打不进去字。等键盘能用了，又盯着一片黑的桌面查了好久。最后发现，锁屏和桌面用的是同一段 3 秒的视频。
+
+这版让实体键盘在开机时就接入，去掉了全屏右上角的悬浮键盘。还改了几个会让天气、浏览器和主题闪退的图形初始化问题。老用户如果还在看黑色背景，可以试试[原厂动态壁纸修复工具](docs/WALLPAPER.md)。它需要手动运行一次。
+
 > [!IMPORTANT]
-> **v0.7.6** 电脑版默认使用 MetalFX 放大画面。想试原生 2.5K，可以在虚拟机设置里切换，重启后生效。鸿蒙内部仍用 CPU 软件渲染，部分设备可能黑屏或卡住。应用尚未通过 Apple 公证。
+> **v1.0.0** 电脑版默认使用 MetalFX 放大画面。想试原生 2.5K，可以在虚拟机设置里切换，重启后生效。鸿蒙内部仍用 CPU 软件渲染，部分设备可能黑屏或卡住。应用尚未通过 Apple 公证。
 
 ### 怎么跑
 
@@ -68,8 +74,12 @@ The first time I saw the HarmonyOS boot animation on my Mac, I thought I was alm
 
 Eventually I saw the little blue arrow. I clicked it, and Huawei's "Choose your language" screen appeared. That moment made me pretty happy.
 
+### What changed in 1.0
+
+The MateBook now registers its keyboard at boot. The floating keyboard button is gone, and the graphics fixes address startup crashes in Weather, Browser and Themes. If the lock screen and desktop are both black, try the [optional wallpaper converter](docs/WALLPAPER.md). It runs locally and requires a separate step.
+
 > [!IMPORTANT]
-> **v0.7.6** uses MetalFX upscaling by default on the PC profile. You can select native 2.5K in VM settings and restart. HarmonyOS still renders on the CPU. Black screens and freezes can still occur. The app is not notarized by Apple.
+> **v1.0.0** uses MetalFX upscaling by default on the PC profile. You can select native 2.5K in VM settings and restart. HarmonyOS still renders on the CPU. Black screens and freezes can still occur. The app is not notarized by Apple.
 
 ### How to run
 

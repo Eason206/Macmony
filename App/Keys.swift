@@ -45,85 +45,76 @@ struct DesktopPanel: NSViewRepresentable {
     func makeNSView(context:Context)->Panel {
         let v=Panel()
         v.session=session
-        DispatchQueue.main.async {v.window?.makeFirstResponder(v)}
         return v
     }
     func updateNSView(_ panel:Panel, context:Context) {
         panel.session=session
-        panel.useMouse=session.mouseAvailable && session.desktopReady && !session.waitingForDisplay && session.acceptsInput
     }
-    static func dismantleNSView(_ view:Panel, coordinator:()) { view.releaseHeld() }
+    static func dismantleNSView(_ view:Panel, coordinator:()) { view.detach();view.session=nil }
     final class Panel:NSView {
         weak var session:Session?
         private var pressed=Set<UInt16>()
         private var active=false
         private var lastScroll:TimeInterval=0
-        private var area:NSTrackingArea?
-        private var buttons=Set<Int>()
-        private var localMode=false
-        private var guestMouse:Bool {useMouse && !localMode}
-        override func performKeyEquivalent(with event:NSEvent)->Bool {
-            if event.keyCode==46 && event.modifierFlags.intersection(.deviceIndependentFlagsMask)==[.command,.shift] {
-                releaseHeld()
-                localMode.toggle()
-                window?.invalidateCursorRects(for:self)
-                (guestMouse ? Self.invisible : NSCursor.arrow).set()
-                return true
-            }
-            return super.performKeyEquivalent(with:event)
+        // Host cursor stays visible. Clicks are absolute contacts, so the
+        // guest's cursor speed or acceleration cannot displace a click.
+        override func resetCursorRects() {
+            super.resetCursorRects()
+            addCursorRect(bounds,cursor:.arrow)
         }
-        private var fraction=CGPoint.zero
-        // The guest draws its own pointer; hide only the Mac pointer while it is in use.
-        private static let invisible=NSCursor(image:NSImage(size:NSSize(width:16,height:16)),hotSpot:.zero)
-        var useMouse=false { didSet {
-            if oldValue != useMouse {
-                releaseHeld()
-                window?.invalidateCursorRects(for:self)
-                (guestMouse ? Self.invisible : NSCursor.arrow).set()
-            }
-        }}
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            if let area { removeTrackingArea(area) }
-            let tracking=NSTrackingArea(rect:.zero,options:[.activeInKeyWindow,.inVisibleRect,.mouseMoved,.mouseEnteredAndExited,.cursorUpdate],owner:self)
-            area=tracking
-            addTrackingArea(tracking)
-        }
-        override func cursorUpdate(with event:NSEvent) {
-            (guestMouse ? Self.invisible : NSCursor.arrow).set()
-        }
-        override func mouseExited(with event:NSEvent) {
-            releaseHeld()
-            NSCursor.arrow.set()
-        }
-        override func mouseMoved(with event:NSEvent) {
-            guard guestMouse,window?.isKeyWindow==true else {return}
-            Self.invisible.set()
-            fraction.x+=event.deltaX
-            fraction.y+=event.deltaY
-            let x=Int(fraction.x),y=Int(fraction.y)
-            fraction.x-=CGFloat(x);fraction.y-=CGFloat(y)
-            if x != 0 || y != 0 {session?.send("mouse 0 \(x) \(y)")}
-        }
-        private func button(_ i:Int,_ down:Bool) {
-            if down { buttons.insert(i) } else if buttons.remove(i)==nil {return}
-            session?.send("mouse 1 \(i) \(down ? 1:0)")
-        }
-        override func rightMouseDown(with event:NSEvent){if guestMouse {button(1,true)}}
-        override func rightMouseUp(with event:NSEvent){button(1,false)}
-        override func rightMouseDragged(with event:NSEvent){mouseMoved(with:event)}
+        override func acceptsFirstMouse(for event:NSEvent?)->Bool { true }
         override var acceptsFirstResponder:Bool {true}
         override var isFlipped:Bool {true}
-        override func viewDidMoveToWindow() {
+        @objc private func focusPanel(){
+            DispatchQueue.main.async { [weak self] in
+                guard let self,let w=self.window,w.isKeyWindow,w.attachedSheet==nil,
+                      self.session?.displaying==true,!self.isHiddenOrHasHiddenAncestor,
+                      !(w.firstResponder is NSTextView) else {return}
+                w.makeFirstResponder(self)
+            }
+        }
+        // SwiftUI can move first responder back to the hosting view when a
+        // full-screen transition completes. Consume physical keys only inside
+        // this app's active VM window, before the input method handles them.
+        private var localKeys:Any?
+        func detach(){
+            if let localKeys {NSEvent.removeMonitor(localKeys);self.localKeys=nil}
             NotificationCenter.default.removeObserver(self)
+            releaseHeld()
+        }
+        func routeKey(_ event:NSEvent)->NSEvent? {
+            guard let w=window,w.isKeyWindow,event.window === w,w.attachedSheet==nil,
+                  let session,session.displaying,session.acceptsInput,
+                  !isHiddenOrHasHiddenAncestor,!visibleRect.isEmpty,
+                  !(w.firstResponder is NSText),!(w.firstResponder is NSControl),
+                  !event.modifierFlags.contains(.command),
+                  ![54,55,63].contains(event.keyCode),
+                  let mapped=evKeys[event.keyCode],mapped<249 else {return event}
+            switch event.type {
+            case .keyDown: keyDown(with:event)
+            case .keyUp: keyUp(with:event)
+            case .flagsChanged: flagsChanged(with:event)
+            default:return event
+            }
+            return nil
+        }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            detach()
             if let window {
+                localKeys=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp,.flagsChanged]) { [weak self] event in
+                    guard let self else {return event}
+                    return self.routeKey(event)
+                }
+                for event in [NSWindow.didBecomeKeyNotification,NSWindow.didEnterFullScreenNotification,NSWindow.didExitFullScreenNotification] {
+                    NotificationCenter.default.addObserver(self,selector:#selector(focusPanel),name:event,object:window)
+                }
+                focusPanel()
                 NotificationCenter.default.addObserver(self,selector:#selector(releaseHeld),
                     name:NSWindow.didResignKeyNotification,object:window)
             }
         }
         @objc func releaseHeld(){
-            for i in Array(buttons) {button(i,false)}
-            if useMouse {NSCursor.arrow.set()}
             for code in pressed {
                 if let key=evKeys[code]{ session?.send("key \(key) 0") }
             }
@@ -148,19 +139,14 @@ struct DesktopPanel: NSViewRepresentable {
         }
         override func mouseDown(with event:NSEvent){
             window?.makeFirstResponder(self)
-            if guestMouse {button(0,true);return}
             active=true
             contact(event)
         }
-        override func mouseDragged(with event:NSEvent){if guestMouse {mouseMoved(with:event)} else if active {contact(event)}}
-        override func mouseUp(with event:NSEvent){button(0,false);if active {session?.send("lift");active=false}}
+        override func mouseDragged(with event:NSEvent){if active {contact(event)}}
+        override func mouseUp(with event:NSEvent){
+            if active {session?.send("lift");active=false;focusPanel()}
+        }
         override func scrollWheel(with event:NSEvent){
-            if guestMouse {
-                guard abs(event.scrollingDeltaY)>0,event.timestamp-lastScroll>0.03 else {return}
-                lastScroll=event.timestamp
-                session?.send("mouse 2 \(event.scrollingDeltaY>0 ? 1 : -1) 0")
-                return
-            }
             guard !active,abs(event.scrollingDeltaY)>0, event.timestamp-lastScroll>0.17,
                   bounds.width>0,bounds.height>0 else{return}
             lastScroll=event.timestamp

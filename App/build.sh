@@ -18,7 +18,16 @@ export PATH="/opt/homebrew/opt/llvm/bin:$PATH"
 python3 vm/guest/deps.py
 mkdir -p "$res/guest"
 cp build/guest/host build/guest/source-revision build/guest/guest-source.tar.gz build/guest/guest-license "$res/guest/"
-cp vm/guest/pointer.py vm/guest/build-host.sh vm/guest/deps.py vm/guest/desktop.inc "$res/guest/"
+cp vm/guest/pointer.py vm/guest/wallpaper.py vm/guest/build-host.sh vm/guest/deps.py vm/guest/desktop.inc "$res/guest/"
+sh vm/graphics/build.sh
+cp build/graphics-pc/front.so "$res/guest/pc-vulkan.so"
+mkdir -p "$res/guest/graphics"
+cp build/graphics-pc/graphics-source.tar.gz vm/graphics/* "$res/guest/graphics/"
+if [ "${MACMONY_BUILD_VENUS:-0}" = 1 ]; then
+    sh vm/venus/build.sh "$res/guest"
+    ditto build/venus-guest "$res/venus"
+    cp vm/venus/* "$res/venus/"
+fi
 cp build/stage build/dispatch build/libmacmony.so build/scanout.bin build/ref/unicorn/msh "$res/"
 
 ditto build/bin/worker "$res/worker"

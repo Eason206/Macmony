@@ -395,3 +395,67 @@ class DesktopModeTests(unittest.TestCase):
         from harmony_guest import desktop_mode
         self.assertEqual(desktop_mode('1470x923','metal')[:2],(1280,804))
         self.assertEqual(desktop_mode('1920x1080','metal')[:2],(1280,720))
+
+class FrameWatchTests(unittest.TestCase):
+    def test_static_and_recovery(self):
+        from harmony_guest import FrameWatch
+        w=FrameWatch()
+        self.assertFalse(w.probe(100))
+        w.click(101)
+        self.assertIsNone(w.sample(9,101))
+        self.assertIsNone(w.sample(9,112))
+        self.assertFalse(w.probe(113))
+        w.click(120)
+        w.click(121)
+        self.assertIsNone(w.sample(9,127))
+        self.assertEqual(w.sample(9,129),'unresponsive')
+        self.assertIsNone(w.sample(9,130))
+        self.assertEqual(w.sample(10,131),'resumed')
+        self.assertFalse(w.probe(132))
+
+class VenusTests(unittest.TestCase):
+    def test_stream_and_flags(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import harmony_guest as h,os
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'MACMONY_DESKTOP':'1470x923','MACMONY_QUALITY':'venus'}):
+            base=Path(t)/'pc'
+            base.mkdir()
+            for f in [*(s+'.img' for s in h.DISKS),'guest.erofs','compat-data.img']:
+                (base/f).touch()
+            self.assertEqual(h.display_for('pc'),(1280,804,134))
+            args=h.command(base,base,base,6144,2,venus=base)
+            self.assertNotIn('-vnc',args)
+            self.assertIn('hvf,ipa-granule=4k',args)
+            self.assertIn('cocoa,gl=on',args)
+            self.assertIn('user,id=nic,restrict=on',args)
+            self.assertIn('virtserialport,chardev=mirror,name=macmony.screen',args)
+            self.assertIn('drmy.rows=256,256,256,256,256',args[args.index('-append')+1])
+            self.assertTrue(any('venus=true' in str(a) for a in args))
+            fallback=h.command(base,base,base,6144,2)
+            self.assertIn('-vnc',fallback)
+            self.assertNotIn('drmy.rows',fallback[fallback.index('-append')+1])
+
+class PCDriverTests(unittest.TestCase):
+    def test_adapter_is_pc_software_only(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import harmony_guest as h
+        with TemporaryDirectory() as td:
+            assets=Path(td)
+            for name in ('guest','guest-pc','venus'):
+                d=assets/name
+                d.mkdir()
+                (d/'source-revision').write_text(h.SOURCE)
+                (d/'host').write_bytes(name.encode())
+                (d/'front.so').write_bytes(b'venus')
+                (d/'pc-vulkan.so').write_bytes(b'software')
+            with patch.object(h,'cpio',return_value=b'') as make:
+                for name,venus in [('pc',False),('pc',True),('phone',False)]:
+                    h.initrd(assets,name,venus)
+                    names=[r[0] for r in make.call_args.args[0]]
+                    self.assertEqual('pc-vulkan.so' in names,name=='pc' and not venus)
+                    self.assertEqual('front.so' in names,venus)
+                    self.assertNotIn('mmprobe',names)
