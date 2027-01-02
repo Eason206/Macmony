@@ -26,7 +26,15 @@ build/phone-layout-test: App/PhoneLayout.swift Tests/PhoneLayoutTests.swift
 .PHONY: bezel-test
 bezel-test: build/phone-layout-test
 	./build/phone-layout-test
-test: bezel-test
+build/venus-video-test: Tests/VenusVideo.cpp vm/venus/video.inc
+	mkdir -p build
+	$(CXX) -std=c++17 -O2 $< -o $@
+
+.PHONY: video-test
+video-test: build/venus-video-test
+	./build/venus-video-test
+
+test: bezel-test video-test
 endif
 
 test: .venv/ready build/hello build/dynamic

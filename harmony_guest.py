@@ -114,18 +114,18 @@ def make_disk(template,path):
 
 def desktop_mode(value,quality="balanced"):
     # Use the active screen's logical aspect ratio. Limit software GPU load.
-    fallback=(2560,1600,229) if quality=='sharp' else DISPLAY['pc']
+    fallback=(2560,1600,229) if quality in ('sharp','venus') else DISPLAY['pc']
     try:
         w,h=map(int,value.split('x'))
     except ValueError:
         return fallback
     if not (320<=w<=16384 and 320<=h<=16384):
         return fallback
-    if quality in ('metal','venus'):
+    if quality=='metal':
         x,y,_=desktop_mode(value,'sharp')
         x,y=max(320,round(x/32)*16),max(320,round(y/4)*2)
         return x,y,max(100,round(min(x,y)/6))
-    if quality=='sharp':
+    if quality in ('sharp','venus'):
         # Use the full long edge, including on MacBook displays with a notch.
         if w>=h:
             width,height=2560,max(320,round(1280*h/w)*2)
@@ -296,7 +296,7 @@ class FrameWatch:
 
 
 VEE_SHA256='316eee6b97b65fb95890b0772af814ea492c8c6305e5c1b8458cba38cba27082'
-KK_VERSION='steamac-1.15.2'
+KK_VERSION='steamac-1.15.2-3'
 
 
 def kk_ready(path):
@@ -306,8 +306,14 @@ def kk_ready(path):
             return False
     except OSError:
         return False
-    return (all((kk/p).is_file() for p in ('lib/libvulkan.1.dylib','lib/libvulkan_kosmickrisp.dylib'))
-            and (kk/'share/vulkan/icd.d/KosmicKrisp_icd.json').is_file())
+    try:
+        return ((kk/'lib/libvulkan_kosmickrisp.dylib').is_file()
+                and (kk/'share/vulkan/icd.d/KosmicKrisp_icd.json').is_file()
+                and (path/'share/vulkan/icd.d/KosmicKrisp_icd.json').is_file()
+                and not (path/'lib/libvulkan.1.dylib').is_symlink()
+                and (path/'lib/libvulkan.1.dylib').read_bytes()==(kk/'lib/libvulkan.1.dylib').read_bytes())
+    except OSError:
+        return False
 
 
 def install_kk(path, assets, final):
@@ -320,10 +326,29 @@ def install_kk(path, assets, final):
     shutil.copytree(src,stage)
     for p in (stage/'lib/libvulkan.1.dylib',stage/'lib/libvulkan_kosmickrisp.dylib'):
         p.chmod(0o755)
-    icd=stage/'share/vulkan/icd.d/KosmicKrisp_icd.json'
-    icd.parent.mkdir(parents=True,exist_ok=True)
-    icd.write_text('{"file_format_version":"1.0.1","ICD":{"api_version":"1.4.363","library_path":"'
-                   +str((final/'kk/lib/libvulkan_kosmickrisp.dylib').resolve())+'"}}\n')
+    # Vee loads lib/libvulkan.1.dylib by relative path. Keep its original
+    # (MoltenVK) entry as a backup and put the Khronos loader in its place.
+    target=path/'lib/libvulkan.1.dylib'
+    backup=path/'lib/libvulkan.1.dylib.vee'
+    if target.exists() or target.is_symlink():
+        if backup.exists() or backup.is_symlink():
+            target.unlink()
+        else:
+            target.rename(backup)
+    shutil.copy2(stage/'lib/libvulkan.1.dylib',target)
+    target.chmod(0o755)
+    manifest=('{"file_format_version":"1.0.1","ICD":{"api_version":"1.4.363","library_path":"'
+              +str((final/'kk/lib/libvulkan_kosmickrisp.dylib').resolve())+'"}}\n')
+    for base in (stage,path):
+        icd=base/'share/vulkan/icd.d/KosmicKrisp_icd.json'
+        icd.parent.mkdir(parents=True,exist_ok=True)
+        icd.write_text(manifest)
+        # Vee's worker starts with a minimal environment, so the loader finds
+        # drivers through the prefix's share/vulkan/icd.d. Disable its
+        # MoltenVK fallback instead of relying on enumeration order.
+        molten=base/'share/vulkan/icd.d/MoltenVK_icd.json'
+        if molten.exists():
+            molten.rename(base/'share/vulkan/icd.d/MoltenVK_icd.json.vee')
     (stage/'.version').write_text(KK_VERSION+'\n')
     old=path/'kk.old'
     if old.exists():
@@ -335,7 +360,7 @@ def install_kk(path, assets, final):
         shutil.rmtree(old)
 
 
-def ensure_venus(root, assets):
+def ensure_venus(root, assets, *, graphics=True):
     """Extract the pinned, signed Vee runtime and KosmicKrisp only when selected."""
     dest=root/'vee-11.1.4-7'
     def base_ready(path):
@@ -343,7 +368,7 @@ def ensure_venus(root, assets):
                     for p in ('bin/qemu-system-aarch64','libexec/virgl_render_server'))
                 and (path/'lib/libMoltenVK.dylib').is_file() and (path/'share/qemu').is_dir())
     def ready(path):
-        return base_ready(path) and kk_ready(path)
+        return base_ready(path) and (not graphics or kk_ready(path))
     root.mkdir(parents=True,exist_ok=True)
     with (root/'.vee-install.lock').open('a+b') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
@@ -360,14 +385,15 @@ def ensure_venus(root, assets):
         archive=assets/'venus/vee.tar.gz'
         if not archive.is_file() or hashlib.sha256(archive.read_bytes()).hexdigest()!=VEE_SHA256:
             raise RuntimeError('Vee 运行组件缺失或校验失败，请重新安装 Macmony')
-        print('正在准备 Vulkan → Metal 实验驱动…',flush=True)
+        print('正在准备 Vulkan → Metal 实验驱动…' if graphics else '正在解压内置 QEMU…',flush=True)
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             stage=Path(tmp)/'vee'
             stage.mkdir()
             subprocess.run(['/usr/bin/tar','-xzf',str(archive),'-C',str(stage)],check=True)
             if not base_ready(stage):
                 raise RuntimeError('Vee 运行组件解压不完整')
-            install_kk(stage,assets,dest)
+            if graphics:
+                install_kk(stage,assets,dest)
             if not ready(stage):
                 raise RuntimeError('KosmicKrisp 运行组件安装不完整')
             stage.rename(dest)
@@ -381,13 +407,23 @@ def session(base,runtime,assets,*,test_monitor=False):
     venus=None
     env=os.environ.copy()
     if base.name=='pc' and os.getenv('MACMONY_QUALITY')=='venus':
+        shim=(Path(assets)/'venus/headless-cocoa.dylib').resolve()
+        if not shim.is_file() or ':' in str(shim):
+            raise RuntimeError('缺少可用的 Venus 无窗口组件，请重新构建 Macmony')
         venus=ensure_venus(runtime.parent,Path(assets))
         icd=str(venus/'kk/share/vulkan/icd.d/KosmicKrisp_icd.json')
         env.update(RENDER_SERVER_EXEC_PATH=str(venus/'libexec/virgl_render_server'),
+                   DYLD_INSERT_LIBRARIES=str(shim),
                    DYLD_FALLBACK_LIBRARY_PATH=str(venus/'kk/lib')+':'+str(venus/'lib'),
                    VK_DRIVER_FILES=icd,VK_ICD_FILENAMES=icd,MVK_CONFIG_LOG_LEVEL='1')
+    bundled=None
     if not venus and not shutil.which('qemu-system-aarch64'):
-        raise RuntimeError('未找到 QEMU，请先安装 Homebrew 的 qemu 软件包')
+        import platform
+        if (platform.system()=='Darwin' and int(platform.mac_ver()[0].split('.')[0])>=26
+                and (Path(assets)/'venus/vee.tar.gz').is_file()):
+            bundled=ensure_venus(runtime.parent,Path(assets),graphics=False)
+        else:
+            raise RuntimeError('未找到 QEMU，请先安装 Homebrew 的 qemu 软件包')
     width,height,_=display_for(base.name)
     ram=int(os.getenv('MACMONY_RAM','4096'))
     cores=int(os.getenv('MACMONY_CPUS','2'))
@@ -400,6 +436,8 @@ def session(base,runtime,assets,*,test_monitor=False):
         work=Path(tmp)
         (work/'initrd').write_bytes(initrd(assets,base.name,bool(venus)))
         args=command(base,runtime,work,ram,cores,os.getenv('MACMONY_NETWORK')=='1',venus)
+        if bundled:
+            args[0]=bundled/'bin/qemu-system-aarch64'
         screen=work/('venus.sock' if venus else 'display.sock')
         if test_monitor:
             args.extend(['-qmp',f'unix:{work}/monitor,server=on,wait=off'])
@@ -410,7 +448,7 @@ def session(base,runtime,assets,*,test_monitor=False):
             stopping=threading.Event()
             previous=signal.signal(signal.SIGTERM,lambda *_:stopping.set())
             try:
-                for _ in range(200):
+                for _ in range(900 if venus or bundled else 200):
                     if vm.poll() is not None or stopping.is_set():break
                     if (work/'ctl').exists() and screen.exists():break
                     time.sleep(.05)

@@ -42,6 +42,7 @@ final class Session: ObservableObject {
         let bundled=files.fileExists(atPath:assets.appendingPathComponent("venus/vee.tar.gz").path)
         let installed=files.isExecutableFile(atPath:home.appendingPathComponent("runtimes/vee-11.1.4-7/bin/qemu-system-aarch64").path)
         return (bundled || installed) && files.fileExists(atPath:assets.appendingPathComponent("venus/front.so").path)
+            && files.fileExists(atPath:assets.appendingPathComponent("venus/headless-cocoa.dylib").path)
     }
     @Published var quality="balanced"
     @Published var lite=true
@@ -128,7 +129,8 @@ final class Session: ObservableObject {
     // Frame delivery must not invalidate the launcher or the keyboard responder.
     let frames=FrameFeed()
     @Published private(set) var guestSize=CGSize.zero
-    var screen:CGImage? {
+    var screen:CGImage? {frames.image?.image}
+    private var currentFrame:ScreenFrame? {
         get {frames.image}
         set {
             let size=newValue.map {CGSize(width:$0.width,height:$0.height)} ?? .zero
@@ -191,20 +193,17 @@ final class Session: ObservableObject {
                 guard task.isRunning else {return}
                 do {
                     let connection=try LocalDisplay(path:path,harmonyScanout:normal)
-                    // Only one frame may wait on the UI. QEMU coalesces dirty regions
-                    // until the next incremental request, including the final frame.
-                    let available=DispatchSemaphore(value:1)
+                    let latest=LatestFrame()
                     try connection.receive { image,visible in
-                        available.wait()
+                        guard latest.offer(image,visible) else {return}
                         DispatchQueue.main.async {
-                            defer {available.signal()}
-                            guard self.process === task else {return}
+                            guard self.process === task,let (image,visible)=latest.take() else {return}
                             if !self.hasPixels && visible {
                                 self.hasPixels=true
                                 if self.action != "preview" {self.status=L("已收到系统画面")}
                             }
                             self.trackScreen(visible,task:task)
-                            self.screen=image
+                            self.currentFrame=image
                         }
                     }
                     return
@@ -447,7 +446,7 @@ final class Session: ObservableObject {
                 self.controlsReady=false
                 self.guestKeys=false
                 self.displaying=false
-                self.screen=nil
+                self.currentFrame=nil
                 self.process=nil
                 self.action=""
                 self.progress=nil
@@ -501,6 +500,7 @@ struct Hardware: View {
 }
 
 struct Launcher: View {
+    @State private var didHandleLaunch=false
     @StateObject private var phone=Session("phone")
     @StateObject private var laptop=Session("pc")
     @AppStorage("selectedModel") private var selected="pc"
@@ -592,6 +592,13 @@ struct Launcher: View {
             if selected != "pc" && selected != "phone" {selected="phone"}
             phone.refreshTransfer()
             laptop.refreshTransfer()
+            if !didHandleLaunch {
+                didHandleLaunch=true
+                if CommandLine.arguments.contains("--boot-pc"),laptop.installed,!laptop.running {
+                    selected="pc"
+                    DispatchQueue.main.async { if !laptop.running {laptop.start("boot")} }
+                }
+            }
         }
         .onReceive(Timer.publish(every:3,on:.main,in:.common).autoconnect()) { _ in
             phone.refreshTransfer()
@@ -758,7 +765,7 @@ struct Launcher: View {
                 .overlay(RoundedRectangle(cornerRadius:13).stroke(.quaternary))
                 .padding(.top,12)
                 if !s.kernel {
-                    Text("只有「启动系统恢复」需要单独提供内核和 dtc。正常启动只需安装 QEMU。").foregroundStyle(.secondary)
+                    Text("macOS 26 及以上可用内置 QEMU，旧系统请安装 Homebrew QEMU。恢复模式需另备内核和 dtc。").foregroundStyle(.secondary)
                 }
                 Label(s.network ? L("虚拟机允许联网") : L("虚拟机处于离线模式，可在设置中开启网络"),systemImage:s.network ? "network":"wifi.slash")
                     .font(.callout).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)

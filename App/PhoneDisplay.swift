@@ -5,6 +5,78 @@ import Darwin
 // Local RFB client for QEMU. Only raw rectangles are negotiated. No TCP listener.
 enum ScreenError:Error { case disconnected, protocolMismatch }
 
+// Keep one mutable backing allocation for RFB deltas. Copy-on-write Data
+// snapshots made every update clone the entire 2.5K framebuffer while the
+// previous frame was still queued for display.
+final class FramePixels {
+    private let lock=NSLock()
+    private var data:Data
+
+    init(width:Int,height:Int) {
+        data=Data(count:width*height*4)
+    }
+    init(_ data:Data) {
+        self.data=data
+    }
+    func withUnsafeBytes<T>(_ body:(UnsafeRawBufferPointer)throws->T) rethrows -> T {
+        lock.lock();defer {lock.unlock()}
+        return try data.withUnsafeBytes(body)
+    }
+    func withUnsafeMutableBytes<T>(_ body:(UnsafeMutableRawBufferPointer)throws->T) rethrows -> T {
+        lock.lock();defer {lock.unlock()}
+        return try data.withUnsafeMutableBytes(body)
+    }
+    func snapshot()->Data {
+        withUnsafeBytes { Data($0) }
+    }
+}
+
+// Each update carries display metadata; pixel reads and RFB writes are
+// serialized by FramePixels. Recovery and non-Metal fallback can snapshot it.
+final class ScreenFrame {
+    let width:Int, height:Int
+    private let storage:FramePixels
+    let rgb:Bool
+    var bytesPerRow:Int {width*4}
+    var pixels:Data {storage.snapshot()}
+    init(_ width:Int,_ height:Int,_ pixels:FramePixels,_ rgb:Bool) {
+        self.width=width;self.height=height;self.storage=pixels;self.rgb=rgb
+    }
+    convenience init(_ width:Int,_ height:Int,_ pixels:Data,_ rgb:Bool) {
+        self.init(width,height,FramePixels(pixels),rgb)
+    }
+    func withPixels<T>(_ body:(UnsafeRawBufferPointer)throws->T) rethrows -> T {
+        try storage.withUnsafeBytes(body)
+    }
+    lazy var image:CGImage? = {
+        let pixels=storage.snapshot()
+        let flags=rgb
+            ? CGBitmapInfo.byteOrder32Big.union(CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipLast.rawValue))
+            : CGBitmapInfo.byteOrder32Little.union(CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipFirst.rawValue))
+        guard let provider=CGDataProvider(data:pixels as CFData) else {return nil}
+        return CGImage(width:width,height:height,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:bytesPerRow,
+                       space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:flags,provider:provider,
+                       decode:nil,shouldInterpolate:true,intent:.defaultIntent)
+    }()
+}
+
+// One pending snapshot per connection. Always apply RFB deltas before
+// coalescing, so the last update survives even when drawing falls behind.
+final class LatestFrame {
+    private let lock=NSLock()
+    private var pending:(ScreenFrame,Bool)?
+    func offer(_ frame:ScreenFrame,_ visible:Bool)->Bool {
+        lock.lock();defer {lock.unlock()}
+        let schedule=pending==nil
+        pending=(frame,visible)
+        return schedule
+    }
+    func take()->(ScreenFrame,Bool)? {
+        lock.lock();defer {pending=nil;lock.unlock()}
+        return pending
+    }
+}
+
 final class LocalDisplay {
     private let fd:Int32
     private let nativeStream:Bool
@@ -34,29 +106,48 @@ final class LocalDisplay {
         if connected != 0 { Darwin.close(fd);throw ScreenError.disconnected }
     }
     deinit { Darwin.close(fd) }
-    func read(_ n:Int) throws -> [UInt8] {
-        var data=[UInt8](repeating:0,count:n)
-        try data.withUnsafeMutableBytes { raw in
-            var offset=0
-            while offset<n {
-                let count=Darwin.read(fd,raw.baseAddress!+offset,n-offset)
-                if count<0 && errno==EINTR { continue }
-                guard count>0 else { throw ScreenError.disconnected }
-                offset+=count
+    // Batch small rectangle headers and rows. Read large spans directly
+    // into their final positions without staging a second rectangle.
+    private var cache=[UInt8](repeating:0,count:65536)
+    private var cursor=0, limit=0
+    private func fill(_ dst:UnsafeMutableRawPointer,_ size:Int) throws {
+        var offset=0
+        while offset<size {
+            let remaining=size-offset
+            if cursor<limit {
+                let count=min(limit-cursor,remaining)
+                cache.withUnsafeBytes { src in
+                    _ = memcpy(dst+offset,src.baseAddress!+cursor,count)
+                }
+                cursor+=count;offset+=count
+            } else {
+                let direct=remaining>=8192
+                let count=direct ? Darwin.read(fd,dst+offset,remaining) :
+                    cache.withUnsafeMutableBytes { Darwin.read(fd,$0.baseAddress!,$0.count) }
+                if count<0 && errno==EINTR {continue}
+                guard count>0 else {throw ScreenError.disconnected}
+                if direct {offset+=count} else {cursor=0;limit=count}
             }
         }
+    }
+    func read(_ n:Int) throws -> [UInt8] {
+        guard n>0 else {return []}
+        var data=[UInt8](repeating:0,count:n)
+        try data.withUnsafeMutableBytes {try fill($0.baseAddress!,n)}
         return data
     }
     func send(_ data:[UInt8]) throws {
         let count=data.withUnsafeBytes { Darwin.write(fd,$0.baseAddress!,data.count) }
         guard count==data.count else { throw ScreenError.disconnected }
     }
-    func number(_ n:Int) throws -> Int { try read(n).reduce(0){$0*256+Int($1)} }
+    func number(_ n:Int) throws -> Int {
+        var value:UInt32=0
+        try withUnsafeMutableBytes(of:&value) {try fill($0.baseAddress!+(4-n),n)}
+        return Int(UInt32(bigEndian:value))
+    }
     // Venus and QEMU's VNC backend cannot own the same display. The guest
     // compositor forwards the latest RGBX frame over a private virtio port.
-    private func receiveNative(_ deliver:(CGImage,Bool)->Void) throws {
-        let space=CGColorSpaceCreateDeviceRGB()
-        let flags=CGBitmapInfo.byteOrder32Big.union(CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipLast.rawValue))
+    private func receiveNative(_ deliver:(ScreenFrame,Bool)->Void) throws {
         while true {
             let header=try read(16)
             func field(_ i:Int)->Int {
@@ -67,18 +158,9 @@ final class LocalDisplay {
                   w*h<=4096*2160,n==w*h*4 else {throw ScreenError.protocolMismatch}
             var data=Data(count:n)
             try data.withUnsafeMutableBytes { buf in
-                var pos=0
-                while pos<n {
-                    let got=Darwin.read(fd,buf.baseAddress!+pos,n-pos)
-                    if got<0 && errno==EINTR {continue}
-                    guard got>0 else {throw ScreenError.disconnected}
-                    pos+=got
-                }
+                try fill(buf.baseAddress!,n)
             }
-            guard let provider=CGDataProvider(data:data as CFData),
-                  let image=CGImage(width:w,height:h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,
-                     space:space,bitmapInfo:flags,provider:provider,decode:nil,shouldInterpolate:true,intent:.defaultIntent)
-                else {throw ScreenError.protocolMismatch}
+            let image=ScreenFrame(w,h,data,true)
             let visible=data.withUnsafeBytes { (buf:UnsafeRawBufferPointer)->Bool in
                 for i in stride(from:0,to:n-3,by:388) {
                     if buf[i]>12 || buf[i+1]>12 || buf[i+2]>12 {return true}
@@ -88,7 +170,7 @@ final class LocalDisplay {
             deliver(image,visible)
         }
     }
-    func receive(_ deliver:(CGImage,Bool)->Void) throws {
+    func receive(_ deliver:(ScreenFrame,Bool)->Void) throws {
         if nativeStream {return try receiveNative(deliver)}
         let version=Array("RFB 003.008\n".utf8)
         guard try read(12)==version else {throw ScreenError.protocolMismatch}
@@ -107,13 +189,14 @@ final class LocalDisplay {
         try send([0,0,0,0,32,24,0,1,0,255,0,255,0,255,16,8,0,0,0,0])
         // Virtio GPU starts with a firmware resolution, then switches modes.
         try send([2,0,0,2,0,0,0,0,255,255,255,33])
-        var pixels=Data(count:w*h*4)
+        var pixels=FramePixels(width:w,height:h)
+        var rectangle=Data()
         var incremental:UInt8=0
         while true {
             try send([3,incremental,0,0,0,0,UInt8(w>>8),UInt8(w&255),UInt8(h>>8),UInt8(h&255)])
             // An incremental request can legally stay pending on a static
             // screen. Resync before the read timeout, never mid-rectangle.
-            if incremental==1 {
+            if incremental==1 && cursor==limit {
                 var item=pollfd(fd:fd,events:Int16(POLLIN),revents:0)
                 var result=Darwin.poll(&item,1,5000)
                 while result<0 && errno==EINTR {result=Darwin.poll(&item,1,5000)}
@@ -139,43 +222,37 @@ final class LocalDisplay {
                 if encoding==0xffffff21 {
                     guard valid(rw,rh) else {throw ScreenError.protocolMismatch}
                     w=rw;h=rh
-                    pixels=Data(count:w*h*4)
+                    pixels=FramePixels(width:w,height:h)
                     incremental=0
                     continue
                 }
                 guard encoding==0, x+rw<=w,y+rh<=h, rw>0,rh>0 else { throw ScreenError.protocolMismatch }
-                if x==0 && rw==w {
-                    // A full-width rectangle is contiguous. Read it into the
-                    // backing store directly instead of allocating a second frame.
-                    if y==0 && rh==h {pixels=Data(count:w*h*4)}
-                    try pixels.withUnsafeMutableBytes { (dst:UnsafeMutableRawBufferPointer) in
-                        var pos=y*w*4
-                        let end=(y+rh)*w*4
-                        while pos<end {
-                            let n=Darwin.read(fd,dst.baseAddress!+pos,end-pos)
-                            if n<0 && errno==EINTR {continue}
-                            guard n>0 else {throw ScreenError.disconnected}
-                            pos+=n
+                let rowBytes=rw*4, byteCount=rowBytes*rh
+                if rw==w && rh==h {
+                    let frame=FramePixels(width:w,height:h)
+                    try frame.withUnsafeMutableBytes {try fill($0.baseAddress!,byteCount)}
+                    pixels=frame
+                } else {
+                    // Finish the socket read before taking the shared lock:
+                    // the main thread may upload the preceding frame meanwhile.
+                    if rectangle.count<byteCount {rectangle=Data(count:byteCount)}
+                    try rectangle.withUnsafeMutableBytes {try fill($0.baseAddress!,byteCount)}
+                    pixels.withUnsafeMutableBytes { dst in
+                        rectangle.withUnsafeBytes { src in
+                            let start=dst.baseAddress!+(y*w+x)*4
+                            if rw==w {
+                                _=memcpy(start,src.baseAddress!,byteCount)
+                            } else {
+                                for row in 0..<rh {
+                                    memcpy(start+row*w*4,src.baseAddress!+row*rowBytes,rowBytes)
+                                }
+                            }
                         }
                     }
-                    continue
                 }
-                let raw=try read(rw*rh*4)
-                pixels.withUnsafeMutableBytes { dst in raw.withUnsafeBytes { src in
-                    for row in 0..<rh {
-                        memcpy(dst.baseAddress!+((y+row)*w+x)*4,src.baseAddress!+row*rw*4,rw*4)
-                    }
-                }}
             }
-            // The software compositor copies RGBX layers into an XR24 scanout.
-            // Interpret the received bytes directly. RAMFB recovery uses BGRX.
-            let flags=harmonyScanout
-                ? CGBitmapInfo.byteOrder32Big.union(CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipLast.rawValue))
-                : CGBitmapInfo.byteOrder32Little.union(CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipFirst.rawValue))
-            if incremental != 0,count>0,let provider=CGDataProvider(data:pixels as CFData),
-               let image=CGImage(width:w,height:h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,
-                                 space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:flags,provider:provider,
-                                 decode:nil,shouldInterpolate:true,intent:.defaultIntent) {
+            if incremental != 0,count>0 {
+                let image=ScreenFrame(w,h,pixels,harmonyScanout)
                 let visible=pixels.withUnsafeBytes { (buf:UnsafeRawBufferPointer)->Bool in
                     for i in stride(from:0,to:buf.count-3,by:388) {
                         if buf[i]>12 || buf[i+1]>12 || buf[i+2]>12 {return true}
@@ -304,7 +381,7 @@ struct ComputerDisplay: View {
 }
 
 final class FrameFeed:ObservableObject {
-    @Published var image:CGImage?
+    @Published var image:ScreenFrame?
 }
 
 private struct GuestFrame: View {
@@ -314,7 +391,7 @@ private struct GuestFrame: View {
     var body: some View {
         if let image=feed.image {
             if preview || failed {
-                Image(decorative:image,scale:1).resizable().interpolation(.high)
+                if let cg=image.image {Image(decorative:cg,scale:1).resizable().interpolation(.high)}
             } else {
                 MetalDisplay(frame:image,failed:$failed)
             }

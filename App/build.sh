@@ -31,6 +31,8 @@ if [ "${MACMONY_BUILD_VENUS:-1}" = 1 ]; then
     sh vm/venus/kk-bundle.sh build/venus/kk
     cp -R build/venus/kk "$res/venus/kk"
     cp vm/venus/* "$res/venus/"
+    xcrun clang -arch arm64 -mmacosx-version-min=26.0 -dynamiclib -framework AppKit \
+        vm/venus/headless-cocoa.m -o "$res/venus/headless-cocoa.dylib"
 fi
 cp build/stage build/dispatch build/libmacmony.so build/scanout.bin build/ref/unicorn/msh "$res/"
 

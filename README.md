@@ -3,7 +3,7 @@
   <h1>Macmony</h1>
   <p>想在 Mac 上跑鸿蒙，就动手试了试。<br>I wanted to run HarmonyOS on a Mac, so I gave it a try.</p>
   <p>
-    <a href="https://github.com/Eason206/Macmony/releases/tag/v1.1.0"><strong>下载 v1.1.0 · Download v1.1.0</strong></a> ·
+    <a href="https://github.com/Eason206/Macmony/releases/tag/v1.2.0"><strong>下载 v1.2.0 · Download v1.2.0</strong></a> ·
     <a href="docs/DEVELOPMENT.md">自己编译 · Build from source</a> ·
     <a href="https://github.com/Eason206/Macmony/issues">提个 Issue · Report an issue</a>
   </p>
@@ -22,13 +22,19 @@
 
 后来终于看到了蓝色的小箭头。点一下，出来的是华为的「选择语言」。这个瞬间还挺开心的。
 
-### 1.1，把我这台 M5 上试的驱动也带上了
+### 1.2，开机时那一屏绿条终于没了
+
+我之前以为又是红蓝通道反了。后来把画面截在送进 Mac 之前，发现那会儿就已经是绿的了。现在开机时能看到原来的星点、圆环，还有最后的 HarmonyOS 标志。
+
+下载包带了我在 M5 上用的 Vee QEMU 11.1.4、Vulkan 加载器和 KosmicKrisp。MateBook 的 Vulkan → Metal 模式支持原生 2.5K，仍然是实验选项。已有用户更新前请正常关机，退出应用再替换。想从终端直接打开已安装的 MateBook，可以在 Macmony 退出时运行 `open -a Macmony --args --boot-pc`。
+
+### 图形驱动
 
 [Issue #1](https://github.com/Eason206/Macmony/issues/1) 里有位朋友跟我用的是同款 MacBook Air。回头一看，上一版压根没把我本机的实验驱动打进去。这次把 Venus 和配套的 Vee 运行组件装进了下载包，并换成 UTM 的 Vulkan loader 与修补过的 KosmicKrisp 驱动，也改了触控板连续滚动的处理。
 
 用 Apple Silicon 和 macOS 26 或更新版本，在 MateBook 的「虚拟机设置 → 显示清晰度」选择「Vulkan → Metal · 实验性」，保存后重启虚拟机。第一次会从应用内解压约 400 MB。它通过 Metal 转译 Vulkan，属于实验性的虚拟 GPU 加速。
 
-**日常用建议先留在默认模式。** 在 M5 的独立启动测试中，这套 KosmicKrisp 路径已经能越过原来的 MoltenVK 崩溃并进入 HarmonyOS 桌面（约 3 帧/秒），但还没有在所有机型和应用上逐一验证。遇到黑屏或花屏，停止虚拟机，切回 MetalFX 或原生 2.5K。实验模式的内部渲染尺寸低于原生 2.5K。[驱动说明](vm/venus/README.md)
+**日常用建议先留在默认模式。** 在 M5 / macOS 27.4 的隔离测试里，Venus 已能以 2560×1610 进入桌面；一次 30 秒合成滚动样本测得 25.2 个画面变化/秒（p95 间隔 75.6 毫秒），同一测试下原生分辨率的软件路径为 6.27 个/秒（p95 445.3 毫秒）。GPU 路径日志仍有 VirtIO GPU 命令错误，也没有覆盖长时间运行及各应用；先别在里面处理未保存的重要内容。切换到实验模式后需重启虚拟机。细节和限制见[驱动说明](vm/venus/README.md)。
 
 ### 1.0，终于能把壁纸看清了
 
@@ -37,11 +43,11 @@
 这版让实体键盘在开机时就接入，去掉了全屏右上角的悬浮键盘。还改了几个会让天气、浏览器和主题闪退的图形初始化问题。老用户如果还在看黑色背景，可以试试[原厂动态壁纸修复工具](docs/WALLPAPER.md)。它需要手动运行一次。
 
 > [!IMPORTANT]
-> **v1.1.0** 电脑版默认使用 MetalFX 放大画面。想试原生 2.5K，可以在虚拟机设置里切换，重启后生效。这两种模式下鸿蒙内部使用 CPU 软件渲染，部分设备可能黑屏或卡住。应用尚未通过 Apple 公证。
+> **v1.2.0** 电脑版默认使用 MetalFX 放大画面。想试原生 2.5K，可以在虚拟机设置里切换，重启后生效。这两种模式下鸿蒙内部使用 CPU 软件渲染，部分设备可能黑屏或卡住。应用尚未通过 Apple 公证。
 
 ### 怎么跑
 
-准备一台 Apple Silicon Mac，系统版本至少 macOS 13。安装 QEMU（`brew install qemu`）。可以直接下载 [Releases](https://github.com/Eason206/Macmony/releases) 里的 `Macmony-arm64.zip`，或按[这里](docs/DEVELOPMENT.md#构建和验证)自己编译。应用还没有 Apple 公证。
+准备一台 Apple Silicon Mac，系统版本至少 macOS 13。macOS 26 及以上可以用内置 QEMU；旧版系统请先运行 `brew install qemu`。可以直接下载 [Releases](https://github.com/Eason206/Macmony/releases) 里的 `Macmony-arm64.zip`，或按[这里](docs/DEVELOPMENT.md#构建和验证)自己编译。应用还没有 Apple 公证。
 
 1. 打开 Macmony，左边选设备，点「下载并安装」。有匹配的华为完整更新包也可以直接选本地 ZIP。
 2. 等它从华为下载固件。能暂停、续传，切换设备也不影响进度。第一次开机还会从 iDroidmony 的 GitHub 发布页取大约 81 MB 的运行组件。
@@ -82,22 +88,26 @@ The first time I saw the HarmonyOS boot animation on my Mac, I thought I was alm
 
 Eventually I saw the little blue arrow. I clicked it, and Huawei's "Choose your language" screen appeared. That moment made me pretty happy.
 
-### New in 1.1
+### New in 1.2
+
+The MateBook Vulkan → Metal path now converts native video buffers before presenting them. This fixes the green stripes reproduced during the boot animation on an M5. GPU translation remains experimental. Stop your VM and quit the old app before upgrading. Use `open -a Macmony --args --boot-pc` to open an installed MateBook from the terminal when the launcher is closed.
+
+### Graphics
 
 The Apple Silicon download now includes the experimental Venus driver and the matching Vee runtime. Trackpad scrolling now follows continuous gestures. On macOS 26 or later, choose **Vulkan → Metal** in MateBook VM display settings, save and restart the VM. The first experimental launch extracts around 400 MB locally.
 
-This is a translated virtual GPU with a lower internal resolution than native 2.5K. On an M5 test machine, an isolated boot with the bundled UTM Vulkan loader and patched KosmicKrisp driver now gets past the previous MoltenVK crash and reaches the HarmonyOS desktop (about 3 fps); it has not yet been verified on every Mac and app. For everyday use, stay on MetalFX or native 2.5K. Both remain available if the experiment fails. [Technical notes](vm/venus/README.md)
+On an M5 / macOS 27.4 test machine, Venus reached the HarmonyOS desktop at 2560×1610. One 30-second synthetic scrolling sample showed 25.2 changed visible frames per second (75.6 ms p95 interval), versus 6.27 fps (445.3 ms p95) with the native-resolution software path under the same harness. The backend still logs VirtIO GPU command errors, and sustained stability and app compatibility are unverified. Keep important unsaved work out of this experimental mode. [Technical notes](vm/venus/README.md)
 
 ### What changed in 1.0
 
 The MateBook now registers its keyboard at boot. The floating keyboard button is gone, and the graphics fixes address startup crashes in Weather, Browser and Themes. If the lock screen and desktop are both black, try the [optional wallpaper converter](docs/WALLPAPER.md). It runs locally and requires a separate step.
 
 > [!IMPORTANT]
-> **v1.1.0** uses MetalFX upscaling by default on the PC profile. You can select native 2.5K in VM settings and restart. Both of those modes use CPU rendering in HarmonyOS. Black screens and freezes can still occur. The app is not notarized by Apple.
+> **v1.2.0** uses MetalFX upscaling by default on the PC profile. You can select native 2.5K in VM settings and restart. Both of those modes use CPU rendering in HarmonyOS. Black screens and freezes can still occur. The app is not notarized by Apple.
 
 ### How to run
 
-You need an Apple Silicon Mac running macOS 13 or later. Install QEMU (`brew install qemu`). Download `Macmony-arm64.zip` from [Releases](https://github.com/Eason206/Macmony/releases), or follow [these instructions](docs/DEVELOPMENT.md) to build it yourself. The app is not notarized by Apple.
+You need an Apple Silicon Mac running macOS 13 or later. The bundled Vee QEMU 11.1.4 works on macOS 26 and later. On older versions, install QEMU with `brew install qemu`. Download `Macmony-arm64.zip` from [Releases](https://github.com/Eason206/Macmony/releases), or follow [these instructions](docs/DEVELOPMENT.md) to build it yourself. The app is not notarized by Apple.
 
 1. Open Macmony, pick a device on the left, and click "Download and Install" (下载并安装). If you already have a matching full Huawei update package, you can choose the local ZIP instead.
 2. Let it download the firmware from Huawei. Downloads can be paused and resumed, and switching devices does not interrupt them. The first boot also downloads about 81 MB of runtime components from iDroidmony's GitHub releases.

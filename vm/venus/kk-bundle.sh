@@ -45,6 +45,11 @@ kk="$app/Contents/Frameworks/libvulkan_kosmickrisp.dylib"
 cp "$kk" "$stage/lib/libvulkan_kosmickrisp.dylib"
 cp "$mount/utm/UTM.app/Contents/Frameworks/vulkan.1.framework/Versions/A/vulkan.1" "$stage/lib/libvulkan.1.dylib"
 chmod 755 "$stage/lib/libvulkan.1.dylib" "$stage/lib/libvulkan_kosmickrisp.dylib"
+# UTM signs the loader as a framework. Its signature references the framework's
+# Info.plist, so dyld rejects the executable when copied out as a bare dylib.
+/usr/bin/codesign --force --sign - "$stage/lib/libvulkan.1.dylib"
+/usr/bin/codesign --verify --strict --all-architectures "$stage/lib/libvulkan.1.dylib"
+/usr/bin/codesign --verify --strict --all-architectures "$stage/lib/libvulkan_kosmickrisp.dylib"
 cp -R "$app/Contents/Resources/licenses/KosmicKrisp-Mesa/." "$stage/licenses/"
 printf '%s\n' "steamac-$steamac_ver" > "$stage/.version"
 rm -rf "$out"

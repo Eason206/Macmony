@@ -48,11 +48,9 @@ final class DisplayGPU {
         device=gpu;queue=q;present=pipeline
     }
 
-    func encode(_ image:CGImage, into target:MTLTexture)->MTLCommandBuffer? {
+    func encode(_ image:ScreenFrame, into target:MTLTexture)->MTLCommandBuffer? {
         let w=image.width,h=image.height
-        guard image.bitsPerPixel==32,image.bytesPerRow>=w*4,
-              let data=image.dataProvider?.data,CFDataGetLength(data)>=image.bytesPerRow*h,
-              let bytes=CFDataGetBytePtr(data),let cmd=queue.makeCommandBuffer() else {return nil}
+        guard let cmd=queue.makeCommandBuffer() else {return nil}
         let ow=min(target.width,w*2),oh=min(target.height,h*2)
         let key=[w,h,ow,oh]
         if size != key {
@@ -78,7 +76,9 @@ final class DisplayGPU {
         }
         guard let src=input,let upload=takeUpload(image.bytesPerRow*h),
               let copy=cmd.makeBlitCommandEncoder() else {return nil}
-        memcpy(upload.contents(),bytes,image.bytesPerRow*h)
+        _=image.withPixels { pixels in
+            memcpy(upload.contents(),pixels.baseAddress!,pixels.count)
+        }
         cmd.addCompletedHandler { [weak self] _ in self?.recycle(upload) }
         copy.copy(from:upload,sourceOffset:0,sourceBytesPerRow:image.bytesPerRow,sourceBytesPerImage:image.bytesPerRow*h,
                   sourceSize:MTLSize(width:w,height:h,depth:1),to:src,destinationSlice:0,destinationLevel:0,destinationOrigin:MTLOrigin())
@@ -96,7 +96,7 @@ final class DisplayGPU {
 }
 
 struct MetalDisplay:NSViewRepresentable {
-    let frame:CGImage
+    let frame:ScreenFrame
     @Binding var failed:Bool
     func makeNSView(context:Context)->Surface {
         let surface=Surface(frame:.zero,device:nil)
@@ -112,7 +112,7 @@ struct MetalDisplay:NSViewRepresentable {
     }
     final class Surface:MTKView {
         let renderer=DisplayGPU()
-        var image:CGImage?
+        var image:ScreenFrame?
         var onError:(()->Void)?
         private var inFlight=0
         private var pending=false

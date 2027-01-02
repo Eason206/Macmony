@@ -8,5 +8,6 @@
 - [pyelftools 0.32](https://github.com/eliben/pyelftools/tree/v0.32) 用于解析 ELF，见[许可](pyelftools.txt)。[PyInstaller 6.16.0](https://github.com/pyinstaller/pyinstaller/tree/v6.16.0) 用于打包，见[许可及引导程序例外](PyInstaller.txt)。Python 许可随应用放在 Contents/Resources/Notices。
 - [OpenHarmony AccessToken](https://github.com/openharmony/kernel_linux_5.10/tree/2d4c72dffe4a20fe9e3892713ce10b659a78981a/drivers/accesstokenid) 的驱动仅由内核构建脚本按需获取。来源和修改见 vm/fetch-driver.sh、vm/kernel.sh 和 vm/binder.sh。内核和驱动源码不随应用二进制分发。
 - [KosmicKrisp](https://gitlab.freedesktop.org/mesa/mesa/-/tree/959338a325b2ef29977b68cd67fd34df39a97093/src/kosmickrisp) 是 Mesa 的 Vulkan-on-Metal 驱动。实验性 Venus 模式使用 [FX Steam Launcher 1.15.2](https://github.com/fxgl/steamac/releases/tag/v1.15.2) 发布的已修补 `libvulkan_kosmickrisp.dylib`（Mesa 提交 `959338a325b2` 加其 KosmicKrisp 补丁），以及 [UTM 5.0.9](https://github.com/utmapp/UTM/releases/tag/v5.0.9) 附带的 Khronos Vulkan loader。Mesa 及驱动的许可文本随应用放在 `Contents/Resources/Notices/KosmicKrisp-Mesa` 和 `Contents/Resources/venus/kk/licenses`；构建脚本 `vm/venus/kk-bundle.sh` 按固定版本和校验值从这两个发布页获取组件。
-- [HarmonyMac](https://github.com/0x535a/HarmonyMac) 提供架构参考。QEMU、dtc 和 e2fsprogs 使用本机安装的版本。
+- [HarmonyMac](https://github.com/0x535a/HarmonyMac) 提供架构参考。dtc 和 e2fsprogs 使用本机安装的版本。
+- 内置 [Vee QEMU 11.1.4](https://github.com/Benehiko/vee/releases/tag/qemu-11.1.4-vee7) 使用上游 Darwin arm64 归档。许可文本位于归档中的 `share/licenses`，QEMU、第三方源码与补丁构建脚本随 Release 提供。
 - 图标、机型照片与银色边框由项目作者提供。设备及系统相关商标归各自权利人所有。仓库和应用不含 HarmonyOS 固件。

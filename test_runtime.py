@@ -1,6 +1,7 @@
 import subprocess
 import sys
 import unittest
+from pathlib import Path
 
 
 def invoke(*args):
@@ -395,6 +396,12 @@ class DesktopModeTests(unittest.TestCase):
         from harmony_guest import desktop_mode
         self.assertEqual(desktop_mode('1470x923','metal')[:2],(1280,804))
         self.assertEqual(desktop_mode('1920x1080','metal')[:2],(1280,720))
+        phone=(Path(__file__).parent/'App/PhoneDisplay.swift').read_text()
+        metal=(Path(__file__).parent/'App/MetalDisplay.swift').read_text()
+        self.assertIn('private let storage:FramePixels',phone)
+        self.assertIn('private var data:Data',phone)
+        self.assertIn('image.withPixels',metal)
+        self.assertNotIn('image.pixels',metal)
 
 class FrameWatchTests(unittest.TestCase):
     def test_static_and_recovery(self):
@@ -435,23 +442,39 @@ class VenusTests(unittest.TestCase):
                 f=pkg/name
                 f.parent.mkdir()
                 f.touch(mode=0o755)
+            (pkg/'lib/libvulkan.1.dylib').write_bytes(b'moltenvk')
+            (pkg/'share/vulkan/icd.d').mkdir(parents=True)
+            (pkg/'share/vulkan/icd.d/MoltenVK_icd.json').write_text('{}')
             kk=assets/'venus/kk'
             (kk/'lib').mkdir(parents=True)
             for name in ['libvulkan.1.dylib','libvulkan_kosmickrisp.dylib']:
                 (kk/'lib'/name).write_bytes(b'kk')
             subprocess.run(['/usr/bin/tar','-czf',archive,'-C',pkg,'.'],check=True)
             with patch.object(h,'VEE_SHA256',hashlib.sha256(archive.read_bytes()).hexdigest()):
+                base=h.ensure_venus(root,assets,graphics=False)
+                self.assertFalse((base/'kk').exists())
                 dest=h.ensure_venus(root,assets)
             archive.unlink()
             self.assertEqual(h.ensure_venus(root,assets),dest)
             self.assertTrue((dest/'lib/libMoltenVK.dylib').is_file())
             self.assertTrue(h.kk_ready(dest))
+            self.assertEqual((dest/'lib/libvulkan.1.dylib').read_bytes(),b'kk')
+            self.assertEqual((dest/'lib/libvulkan.1.dylib.vee').read_bytes(),b'moltenvk')
             icd=dest/'kk/share/vulkan/icd.d/KosmicKrisp_icd.json'
             self.assertIn(str(dest/'kk/lib/libvulkan_kosmickrisp.dylib'),icd.read_text())
+            prefix=dst=dest/'share/vulkan/icd.d'
+            self.assertEqual((prefix/'KosmicKrisp_icd.json').read_text(),icd.read_text())
+            self.assertFalse((prefix/'MoltenVK_icd.json').exists())
+            self.assertTrue((prefix/'MoltenVK_icd.json.vee').exists())
             # Existing Vee runtimes are upgraded in place with the new driver.
             (dest/'kk/.version').write_text('old')
             self.assertEqual(h.ensure_venus(root,assets),dest)
             self.assertTrue(h.kk_ready(dest))
+            loader=dest/'lib/libvulkan.1.dylib'
+            loader.write_bytes(b'old framework binary')
+            self.assertFalse(h.kk_ready(dest))
+            self.assertEqual(h.ensure_venus(root,assets),dest)
+            self.assertEqual(loader.read_bytes(),b'kk')
 
     def test_stream_and_flags(self):
         import tempfile
@@ -463,7 +486,7 @@ class VenusTests(unittest.TestCase):
             base.mkdir()
             for f in [*(s+'.img' for s in h.DISKS),'guest.erofs','compat-data.img']:
                 (base/f).touch()
-            self.assertEqual(h.display_for('pc'),(1280,804,134))
+            self.assertEqual(h.display_for('pc'),(2560,1608,230))
             args=h.command(base,base,base,6144,2,venus=base)
             self.assertNotIn('-vnc',args)
             self.assertIn('hvf,ipa-granule=4k',args)
