@@ -3,7 +3,7 @@ from pathlib import Path
 root=Path(__file__).resolve().parent
 p=Path('drivers/vulkan/icd.cc')
 s=p.read_text().replace('#define API static', '#define note(...) ((void)0)\n#define API static')
-s=s[:s.index('static VkResult import(')]+(root/'video.inc').read_text()+(root/'staging.inc').read_text()+s[s.index('API VkResult x_vkAllocateMemory'):]
+s=s[:s.index('static VkResult import(')]+(root/'video.inc').read_text()+(root/'rows.inc').read_text()+(root/'staging.inc').read_text()+s[s.index('API VkResult x_vkAllocateMemory'):]
 s=s.replace('if(!dev0)dev0=*o;', '''if(!dev0)dev0=*o;
  VkPhysicalDeviceMemoryProperties mp{};
  I(vkGetPhysicalDeviceMemoryProperties)(p,&mp);
@@ -23,7 +23,7 @@ s=s[:a]+'''if(fd)*fd=-1;
  if(!r)publish(img);
  return r;}
 '''+s[b:]
-s=s.replace('import(d,h->fd,w.head,o)','import(d,h->fd,w.head,o,h)').replace('import(d,h->fd,nullptr,&own)','import(d,h->fd,nullptr,&own,h,*o)').replace('import(d,nb->handle->fd,nullptr,&m)','import(d,nb->handle->fd,nullptr,&m,nb->handle,b[i].image)').replace('const VkSemaphore*w,VkImage,int*fd','const VkSemaphore*w,VkImage img,int*fd').replace('E(vkBindImageMemory2)','E(vkBindImageMemory),E(vkBindImageMemory2)').replace('if(!b[i].memory)continue;', 'if(!b[i].memory)continue; associate(d,b[i].image,b[i].memory);')
+s=s.replace('import(d,h->fd,w.head,o)','import(d,h->fd,w.head,o,h)').replace('import(d,h->fd,nullptr,&own)','import(d,h->fd,nullptr,&own,h,*o)').replace('import(d,nb->handle->fd,nullptr,&m)','import(d,nb->handle->fd,nullptr,&m,nb->handle,b[i].image)').replace('const VkSemaphore*w,VkImage,int*fd','const VkSemaphore*w,VkImage img,int*fd').replace('E(vkBindImageMemory2)','E(vkBindImageMemory),E(vkBindImageMemory2)').replace('if(!b[i].memory)continue;', 'if(!b[i].memory)continue; associate(d,b[i].image,b[i].memory,b[i].memoryOffset);')
 assert 'f->format=yuv?VK_FORMAT_UNDEFINED:vkfmt(m)' in s
 s=s.replace('f->format=yuv?VK_FORMAT_UNDEFINED:vkfmt(m)', 'if(yuv){o->allocationSize=filmSize(h);yuv=false;} f->format=filmFormat(m)?VK_FORMAT_R8G8B8A8_UNORM:vkfmt(m)')
 assert s.count('u32 px=yuv?')==1

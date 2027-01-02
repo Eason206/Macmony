@@ -488,6 +488,7 @@ class VenusTests(unittest.TestCase):
                 (base/f).touch()
             self.assertEqual(h.display_for('pc'),(2560,1608,230))
             args=h.command(base,base,base,6144,2,venus=base)
+            self.assertEqual(Path(args[0]),base/'bin/qemu-system-aarch64')
             self.assertNotIn('-vnc',args)
             self.assertIn('hvf,ipa-granule=4k',args)
             self.assertIn('cocoa,gl=on',args)
