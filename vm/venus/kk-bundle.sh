@@ -11,7 +11,7 @@ steamac_dmg="$cache/FX-Steam-Launcher-$steamac_ver.dmg"
 steamac_sha=9671ca77abd2d430bfea05d849f8ad3514b43712977d2c9f09790421daf5981e
 utm_ver=5.0.9
 utm_dmg="$cache/UTM-$utm_ver.dmg"
-utm_sha=1a76ddcf61ab424a5ae1d1b68a16a9b2e84b748716afce905ee77740d8e86127
+utm_sha=607c3b7eb4ad856163c433232237dfa17a42bf2492d2e8d4b7971aebad2e6b17
 fetch() {
     url=$1; file=$2; sha=$3
     if [ ! -f "$file" ]; then

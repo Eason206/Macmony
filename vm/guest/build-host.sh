@@ -9,9 +9,10 @@ mkdir -p "$3"
 out=$(cd "$3" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp "$(dirname "$0")/desktop.inc" "$out/desktop.inc"
 git -C "$checkout" archive "$revision" ios/guest protocol LICENSE | tar -xf - -C "$work"
-cp "$out/desktop.inc" "$work/ios/guest/desktop.inc"
+for file in desktop.inc fastscan.inc usbport.inc; do
+    cp "$(dirname "$0")/$file" "$work/ios/guest/"
+done
 cp "$(dirname "$0")/pointer.py" "$work/pointer.py"
 cd "$work"
 # Keep upstream's oobe_page.json, which removes Huawei's activation-lock and
@@ -66,6 +67,15 @@ p.write_text(code)
 # HAD-W24 sys_prod is an ext-family image. Keep it read-only like EROFS.
 host=Path("ios/guest/host.cc")
 src=host.read_text()
+# The Mac client displays the guest's scanout and has no certificate provider.
+# Don't send a second copy of the movie over the input port or spend 300 x
+# 100 ms polling for an optional reply the worker cannot send. Keep local
+# key setup and the existing missing-certificate diagnostic intact.
+assert src.count('film(); chip();')==1
+src=src.replace('film(); chip();','chip();')
+wait='for(int i=0;i<300&&!chip_whole();i++){ if(i%100==0)app_event("chip?"); usleep(100000); } '
+assert src.count(wait)==1
+src=src.replace(wait,'')
 # Graphics buffers and sync fences are passed via SCM_RIGHTS. The default
 # 10-datagram queue stalls bursts before the receiving Binder call is queued.
 # Apply inside Linux only, before any HarmonyOS processes create sockets.
@@ -79,6 +89,15 @@ mount='need(p,(std::string("/fw/")+p).c_str(),"erofs",MS_RDONLY,nullptr)'
 assert src.count(mount)==1
 fs='(conf.get("device.model")=="HAD-W24" && !strcmp(p,"sys_prod")) ? "ext4" : "erofs"'
 host.write_text(src.replace(mount,mount.replace('"erofs"',fs)))
+screen = Path("ios/guest/screen.cc")
+src = screen.read_text()
+flush = "flush(0,H); } } if(!frames++"
+anchor = "static void show(DMsg"
+assert src.count(flush)==1 and src.count(anchor)==1
+# Include after panel, flush and DMsg exist. A top-of-file include would not compile.
+src = src.replace(anchor, '#include "fastscan.inc"\n'+anchor)
+src = src.replace(flush, "macmony_present(m, whole); } } if(!frames++")
+screen.write_text(src)
 PY
 python3 pointer.py
 gccdir=$(find "$root/usr/lib/gcc/aarch64-alpine-linux-musl" -mindepth 1 -maxdepth 1 -type d | head -1)
@@ -88,5 +107,6 @@ clang++ --target=aarch64-alpine-linux-musl --sysroot="$root" --gcc-install-dir="
     ios/guest/host.cc ios/guest/prepare.cc ios/guest/screen.cc -o "$out/host"
 llvm-strip "$out/host"
 printf '%s\n' "$revision" > "$out/source-revision"
+printf '1\n' > "$out/fastscan"
 cp LICENSE "$out/guest-license"
-tar -czf "$out/guest-source.tar.gz" LICENSE protocol ios/guest/*.cc ios/guest/*.h ios/guest/desktop.inc
+tar -czf "$out/guest-source.tar.gz" LICENSE protocol ios/guest/*.cc ios/guest/*.h ios/guest/desktop.inc ios/guest/fastscan.inc ios/guest/usbport.inc

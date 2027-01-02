@@ -4,7 +4,7 @@ set -eu
 root="$PWD/build/compat/sysroot"
 here="$PWD/vm/graphics"
 out="$PWD/build/graphics-pc"
-export PATH="/opt/homebrew/opt/llvm/bin:$PATH"
+export PATH="${MACMONY_LLVM_BIN:-/opt/homebrew/opt/llvm/bin}:$PATH"
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

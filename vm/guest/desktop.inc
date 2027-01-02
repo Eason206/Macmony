@@ -1,6 +1,7 @@
 // Macmony adaptation for the PC product. Compiled in iDroidmony's guest
 // preparation translation unit. Everything written here is in its generated
 // overlay; Huawei's mounted images remain read-only.
+#include "usbport.inc"
 static void macmony_pc_drivers() {
     using std::string;
     const string gl="vendor/lib64/passthrough/";
@@ -66,6 +67,10 @@ static void macmony_pc_drivers() {
         changes[range.first]={range.second,firmware.substr(it->second.first,it->second.second)};
     }
     for(auto &[at,r]:changes)cfg.replace(at,r.first,r.second);
+    if(auto usb=original.find("usb_host"); usb!=original.end()){
+        auto [at,len]=usb->second;
+        macmony_usb_port(cfg,firmware.substr(at,len));
+    }
     auto atGL=cfg.find("\"export MESA_LOG_FILE ");
     if(!adapter.empty() && atGL!=string::npos)cfg.insert(atGL,"\"export LIBGL_ALWAYS_SOFTWARE true\", ");
     if(!cfg.empty())write_file(gen(hosts),cfg);

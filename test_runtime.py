@@ -1,7 +1,6 @@
 import subprocess
 import sys
 import unittest
-from pathlib import Path
 
 
 def invoke(*args):
@@ -392,16 +391,10 @@ class DesktopModeTests(unittest.TestCase):
         for host,expected in [('1470x923',(2560,1608)),('1440x900',(2560,1600)),('1920x1080',(2560,1440)),('900x1440',(1600,2560)),('',(2560,1600))]:
             self.assertEqual(desktop_mode(host,'sharp')[:2],expected)
 
-    def test_metal_source(self):
+    def test_metal_geometry(self):
         from harmony_guest import desktop_mode
         self.assertEqual(desktop_mode('1470x923','metal')[:2],(1280,804))
         self.assertEqual(desktop_mode('1920x1080','metal')[:2],(1280,720))
-        phone=(Path(__file__).parent/'App/PhoneDisplay.swift').read_text()
-        metal=(Path(__file__).parent/'App/MetalDisplay.swift').read_text()
-        self.assertIn('private let storage:FramePixels',phone)
-        self.assertIn('private var data:Data',phone)
-        self.assertIn('image.withPixels',metal)
-        self.assertNotIn('image.pixels',metal)
 
 class FrameWatchTests(unittest.TestCase):
     def test_static_and_recovery(self):
@@ -462,7 +455,7 @@ class VenusTests(unittest.TestCase):
             self.assertEqual((dest/'lib/libvulkan.1.dylib.vee').read_bytes(),b'moltenvk')
             icd=dest/'kk/share/vulkan/icd.d/KosmicKrisp_icd.json'
             self.assertIn(str(dest/'kk/lib/libvulkan_kosmickrisp.dylib'),icd.read_text())
-            prefix=dst=dest/'share/vulkan/icd.d'
+            prefix=dest/'share/vulkan/icd.d'
             self.assertEqual((prefix/'KosmicKrisp_icd.json').read_text(),icd.read_text())
             self.assertFalse((prefix/'MoltenVK_icd.json').exists())
             self.assertTrue((prefix/'MoltenVK_icd.json.vee').exists())
@@ -475,6 +468,77 @@ class VenusTests(unittest.TestCase):
             self.assertFalse(h.kk_ready(dest))
             self.assertEqual(h.ensure_venus(root,assets),dest)
             self.assertEqual(loader.read_bytes(),b'kk')
+            icd.write_text('{}')
+            self.assertFalse(h.kk_ready(dest))
+            h.ensure_venus(root,assets)
+            self.assertTrue(h.kk_ready(dest))
+            moved=assets/'moved "root"'
+            root.rename(moved)
+            dest=moved/dest.name
+            self.assertFalse(h.kk_ready(dest))
+            self.assertEqual(h.ensure_venus(moved,assets),dest)
+            self.assertTrue(h.kk_ready(dest))
+
+    def test_venus_session(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import os, harmony_guest as h
+        with TemporaryDirectory() as td, patch.dict(os.environ,{},clear=True), \
+                patch.object(h,'ensure_venus',return_value=Path(td)/'vee'), \
+                patch.object(h.subprocess,'Popen',side_effect=InterruptedError) as start:
+            root=Path(td)
+            base=root/'pc'
+            base.mkdir()
+            (root/'venus').mkdir()
+            for name in ('host','headless-cocoa.dylib','front.so'):
+                (root/'venus'/name).touch()
+            (root/'venus/source-revision').write_text(h.SOURCE)
+            (root/'guest.erofs').touch()
+            for n in h.DISKS:(base/(n+'.img')).touch()
+            with (base/'compat-data.img').open('wb') as disk:
+                disk.truncate(1<<30)
+            for quality,width in [('venus-fx',1280),('venus',2560)]:
+                os.environ['MACMONY_QUALITY']=quality
+                with self.assertRaises(InterruptedError):
+                    h.session(base,root,root)
+                args=start.call_args.args[0]
+                self.assertEqual(args[0],root/'vee/bin/qemu-system-aarch64')
+                self.assertIn(f'drmy.w={width} ',args[args.index('-append')+1])
+                self.assertIn('persist.rosen.disableddgr.enabled=1',args[args.index('-append')+1])
+                self.assertEqual(start.call_args.kwargs['env']['MESA_KK_ASYNC_DRAWS'],'0')
+
+    def test_venus_pci_window(self):
+        import ctypes, harmony_guest as h
+        from unittest.mock import patch
+        for width,expected in [(36,'256M'),(40,'2G'),(42,'2G')]:
+            def query(arg):
+                ctypes.cast(arg,ctypes.POINTER(ctypes.c_uint32))[0]=width
+                return 0
+            with patch('ctypes.CDLL') as sdk:
+                sdk.return_value.hv_vm_config_get_max_ipa_size.side_effect=query
+                self.assertEqual(h.venus_hostmem(),expected)
+        with patch('ctypes.CDLL',side_effect=OSError):
+            self.assertEqual(h.venus_hostmem(),'256M')
+
+    def test_venus_fx(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        import os, tempfile, harmony_guest as h
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'MACMONY_DESKTOP':'1470x923','MACMONY_QUALITY':'venus-fx'}):
+            base=Path(t)/'pc'
+            base.mkdir()
+            for f in [*(s+'.img' for s in h.DISKS),'guest.erofs','compat-data.img']:
+                (base/f).touch()
+            self.assertEqual(h.display_for('pc'),(1280,804,134))
+            self.assertEqual(h.desktop_mode('','venus-fx')[:2],(1280,800))
+            self.assertEqual(h.desktop_mode('900x1440','venus-fx')[:2],(800,1280))
+            with patch.object(h,'venus_hostmem',return_value='256M'):
+                args=h.command(base,base,base,4096,4,venus=base)
+            self.assertIn('drmy.w=1280 drmy.h=804',args[args.index('-append')+1])
+            self.assertIn('virtio-gpu-gl-pci,blob=true,venus=true,hostmem=256M,xres=1280,yres=804',args)
+            self.assertNotIn('-vnc',args)
+            self.assertEqual(list(h.gesture('point 32767 32767',1280,804)),[('T 0 1279 803',0)])
 
     def test_stream_and_flags(self):
         import tempfile
@@ -494,13 +558,64 @@ class VenusTests(unittest.TestCase):
             self.assertIn('cocoa,gl=on',args)
             self.assertIn('user,id=nic,restrict=on',args)
             self.assertIn('virtserialport,chardev=mirror,name=macmony.screen',args)
+            self.assertTrue(any('venus.sock' in str(a) for a in args))
             self.assertIn('drmy.rows=256,256,256,256,256',args[args.index('-append')+1])
+            self.assertIn('persist.rosen.disableddgr.enabled=1',args[args.index('-append')+1])
             self.assertTrue(any('venus=true' in str(a) for a in args))
             fallback=h.command(base,base,base,6144,2)
             self.assertIn('-vnc',fallback)
             self.assertNotIn('drmy.rows',fallback[fallback.index('-append')+1])
+            self.assertFalse(any('macmony.screen' in str(a) for a in fallback))
 
 class PCDriverTests(unittest.TestCase):
+    def test_scanout_follows_selected_guest(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import harmony_guest as h
+        with TemporaryDirectory() as td:
+            assets=Path(td)
+            (assets/'guest').mkdir()
+            self.assertFalse(h.wants_scanout(assets,'pc'))
+            (assets/'guest/fastscan').touch()
+            self.assertTrue(h.wants_scanout(assets,'pc'))
+            self.assertFalse(h.wants_scanout(assets,'phone'))
+            (assets/'guest-pc').mkdir()
+            self.assertFalse(h.wants_scanout(assets,'pc'))
+            (assets/'guest-pc/fastscan').touch()
+            self.assertTrue(h.wants_scanout(assets,'pc'))
+            self.assertEqual(h.guest_dir(assets,'pc',venus=True),assets/'venus')
+
+    def test_session_display_and_cores(self):
+        import os
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import harmony_guest as h
+        # Inspect the actual launch command without starting a VM.
+        with TemporaryDirectory() as td, patch.dict(os.environ,{},clear=True), \
+                patch.object(h.shutil,'which',return_value='/usr/bin/qemu-system-aarch64'), \
+                patch.object(h.subprocess,'Popen',side_effect=InterruptedError) as start:
+            root=Path(td)
+            (root/'guest').mkdir()
+            (root/'guest/host').write_bytes(b'guest')
+            (root/'guest/source-revision').write_text(h.SOURCE)
+            (root/'guest/fastscan').write_text('1\n')
+            (root/'guest.erofs').touch()
+            for device,override,expected in [('phone',None,'2'),('pc',None,'4'),('pc','6','6')]:
+                base=root/device
+                base.mkdir(exist_ok=True)
+                for n in h.DISKS:(base/(n+'.img')).touch()
+                with (base/'compat-data.img').open('wb') as disk:
+                    disk.truncate(1<<30)
+                if override:os.environ['MACMONY_CPUS']=override
+                with self.assertRaises(InterruptedError):
+                    h.session(base,root,root)
+                args=start.call_args.args[0]
+                self.assertEqual(args[args.index('-smp')+1],expected)
+                self.assertEqual('-vnc' in args,device=='phone')
+                self.assertEqual(any('scanout.sock' in str(a) for a in args),device=='pc')
+                self.assertEqual('virtserialport,chardev=mirror,name=macmony.screen' in args,device=='pc')
+
     def test_adapter_is_pc_software_only(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

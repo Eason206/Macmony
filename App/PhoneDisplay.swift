@@ -1,4 +1,5 @@
 import AppKit
+import Metal
 import SwiftUI
 import Darwin
 
@@ -11,18 +12,29 @@ enum ScreenError:Error { case disconnected, protocolMismatch }
 final class FramePixels {
     private let lock=NSLock()
     private var data:Data
+    let upload:FrameUpload?
 
-    init(width:Int,height:Int) {
-        data=Data(count:width*height*4)
+    convenience init(width:Int,height:Int) {
+        self.init(Data(count:width*height*4))
     }
     init(_ data:Data) {
-        self.data=data
+        self.data=data;upload=nil
+    }
+    // Native frames arrive complete and stay immutable once published.
+    fileprivate init(_ upload:FrameUpload) {
+        self.upload=upload;data=Data()
     }
     func withUnsafeBytes<T>(_ body:(UnsafeRawBufferPointer)throws->T) rethrows -> T {
+        if let upload {
+            return try withExtendedLifetime(upload) {
+                try body(UnsafeRawBufferPointer(start:upload.buffer.contents(),count:upload.length))
+            }
+        }
         lock.lock();defer {lock.unlock()}
         return try data.withUnsafeBytes(body)
     }
     func withUnsafeMutableBytes<T>(_ body:(UnsafeMutableRawBufferPointer)throws->T) rethrows -> T {
+        precondition(upload==nil)
         lock.lock();defer {lock.unlock()}
         return try data.withUnsafeMutableBytes(body)
     }
@@ -37,6 +49,7 @@ final class ScreenFrame {
     let width:Int, height:Int
     private let storage:FramePixels
     let rgb:Bool
+    var upload:FrameUpload? {storage.upload}
     var bytesPerRow:Int {width*4}
     var pixels:Data {storage.snapshot()}
     init(_ width:Int,_ height:Int,_ pixels:FramePixels,_ rgb:Bool) {
@@ -81,12 +94,12 @@ final class LocalDisplay {
     private let fd:Int32
     private let nativeStream:Bool
     private let harmonyScanout:Bool
-    init(path:String,harmonyScanout:Bool=true) throws {
-        nativeStream=path.hasSuffix("/venus.sock")
+    init(path:String,harmonyScanout:Bool=true,nativeTimeout:Int=180) throws {
+        nativeStream=path.hasSuffix("/venus.sock") || path.hasSuffix("/scanout.sock")
         self.harmonyScanout=harmonyScanout
         fd = socket(AF_UNIX,SOCK_STREAM,0)
         guard fd>=0 else { throw ScreenError.disconnected }
-        var timeout=timeval(tv_sec:nativeStream ? 180 : 12,tv_usec:0)
+        var timeout=timeval(tv_sec:nativeStream ? nativeTimeout : 12,tv_usec:0)
         setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,socklen_t(MemoryLayout<timeval>.size))
         var addr=sockaddr_un()
         addr.sun_family=sa_family_t(AF_UNIX)
@@ -98,6 +111,8 @@ final class LocalDisplay {
         withUnsafeMutableBytes(of:&addr.sun_path) { raw in raw.copyBytes(from:bytes.map{UInt8(bitPattern:$0)}) }
         var flag:Int32=1
         setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&flag,socklen_t(MemoryLayout.size(ofValue:flag)))
+        var capacity:Int32=8<<20
+        setsockopt(fd,SOL_SOCKET,SO_RCVBUF,&capacity,socklen_t(MemoryLayout.size(ofValue:capacity)))
         let connected=withUnsafePointer(to:&addr) { ptr in
             ptr.withMemoryRebound(to:sockaddr.self,capacity:1) {
                 Darwin.connect(fd,$0,socklen_t(MemoryLayout<sockaddr_un>.size))
@@ -110,7 +125,7 @@ final class LocalDisplay {
     // into their final positions without staging a second rectangle.
     private var cache=[UInt8](repeating:0,count:65536)
     private var cursor=0, limit=0
-    private func fill(_ dst:UnsafeMutableRawPointer,_ size:Int) throws {
+    private func fill(_ dst:UnsafeMutableRawPointer,_ size:Int,allowIdle:Bool=false) throws {
         var offset=0
         while offset<size {
             let remaining=size-offset
@@ -124,16 +139,16 @@ final class LocalDisplay {
                 let direct=remaining>=8192
                 let count=direct ? Darwin.read(fd,dst+offset,remaining) :
                     cache.withUnsafeMutableBytes { Darwin.read(fd,$0.baseAddress!,$0.count) }
-                if count<0 && errno==EINTR {continue}
+                if count<0 && (errno==EINTR || (allowIdle && offset==0 && errno==EAGAIN)) {continue}
                 guard count>0 else {throw ScreenError.disconnected}
                 if direct {offset+=count} else {cursor=0;limit=count}
             }
         }
     }
-    func read(_ n:Int) throws -> [UInt8] {
+    func read(_ n:Int,allowIdle:Bool=false) throws -> [UInt8] {
         guard n>0 else {return []}
         var data=[UInt8](repeating:0,count:n)
-        try data.withUnsafeMutableBytes {try fill($0.baseAddress!,n)}
+        try data.withUnsafeMutableBytes {try fill($0.baseAddress!,n,allowIdle:allowIdle)}
         return data
     }
     func send(_ data:[UInt8]) throws {
@@ -148,26 +163,36 @@ final class LocalDisplay {
     // Venus and QEMU's VNC backend cannot own the same display. The guest
     // compositor forwards the latest RGBX frame over a private virtio port.
     private func receiveNative(_ deliver:(ScreenFrame,Bool)->Void) throws {
+        let pool=MTLCreateSystemDefaultDevice().map(UploadPool.init)
+        var receivedFrame=false
         while true {
-            let header=try read(16)
+            // A static desktop has no heartbeat. Keep the timeout for startup
+            // and partial frames, but allow silence between complete frames.
+            let header=try read(16,allowIdle:receivedFrame)
             func field(_ i:Int)->Int {
                 header[i..<i+4].reversed().reduce(0){$0*256+Int($1)}
             }
             let w=field(4),h=field(8),n=field(12)
             guard field(0)==0x5852474d,(1...4096).contains(w),(1...4096).contains(h),
                   w*h<=4096*2160,n==w*h*4 else {throw ScreenError.protocolMismatch}
-            var data=Data(count:n)
-            try data.withUnsafeMutableBytes { buf in
-                try fill(buf.baseAddress!,n)
+            let pixels:FramePixels
+            if let upload=pool?.take(n) {
+                // The Metal blit consumes this same buffer without a UI-thread copy.
+                try fill(upload.buffer.contents(),n)
+                pixels=FramePixels(upload)
+            } else {
+                pixels=FramePixels(width:w,height:h)
+                try pixels.withUnsafeMutableBytes {try fill($0.baseAddress!,n)}
             }
-            let image=ScreenFrame(w,h,data,true)
-            let visible=data.withUnsafeBytes { (buf:UnsafeRawBufferPointer)->Bool in
+            let image=ScreenFrame(w,h,pixels,true)
+            let visible=image.withPixels { (buf:UnsafeRawBufferPointer)->Bool in
                 for i in stride(from:0,to:n-3,by:388) {
                     if buf[i]>12 || buf[i+1]>12 || buf[i+2]>12 {return true}
                 }
                 return false
             }
             deliver(image,visible)
+            receivedFrame=true
         }
     }
     func receive(_ deliver:(ScreenFrame,Bool)->Void) throws {
