@@ -23,9 +23,11 @@ sh vm/graphics/build.sh
 cp build/graphics-pc/front.so "$res/guest/pc-vulkan.so"
 mkdir -p "$res/guest/graphics"
 cp build/graphics-pc/graphics-source.tar.gz vm/graphics/* "$res/guest/graphics/"
-if [ "${MACMONY_BUILD_VENUS:-0}" = 1 ]; then
+if [ "${MACMONY_BUILD_VENUS:-1}" = 1 ]; then
     sh vm/venus/build.sh "$res/guest"
-    ditto build/venus-guest "$res/venus"
+    mkdir -p "$res/venus"
+    for file in host front.so guest-license guest-source.tar.gz source-revision; do cp "build/venus-guest/$file" "$res/venus/"; done
+    sh vm/venus/bundle.sh "$res/venus"
     cp vm/venus/* "$res/venus/"
 fi
 cp build/stage build/dispatch build/libmacmony.so build/scanout.bin build/ref/unicorn/msh "$res/"

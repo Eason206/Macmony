@@ -295,6 +295,37 @@ class FrameWatch:
                 self.next_probe=None
 
 
+VEE_SHA256='316eee6b97b65fb95890b0772af814ea492c8c6305e5c1b8458cba38cba27082'
+
+
+def ensure_venus(root, assets):
+    """Extract the pinned, signed Vee runtime only when explicitly selected."""
+    dest=root/'vee-11.1.4-7'
+    def ready(path):
+        return (all((path/p).is_file() and os.access(path/p,os.X_OK)
+                    for p in ('bin/qemu-system-aarch64','libexec/virgl_render_server'))
+                and (path/'lib/libMoltenVK.dylib').is_file() and (path/'share/qemu').is_dir())
+    root.mkdir(parents=True,exist_ok=True)
+    with (root/'.vee-install.lock').open('a+b') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        if ready(dest):
+            return dest
+        if dest.exists():
+            raise RuntimeError('Vee 运行组件不完整，请移走 runtimes/vee-11.1.4-7 后重试')
+        archive=assets/'venus/vee.tar.gz'
+        if not archive.is_file() or hashlib.sha256(archive.read_bytes()).hexdigest()!=VEE_SHA256:
+            raise RuntimeError('Vee 运行组件缺失或校验失败，请重新安装 Macmony')
+        print('正在准备 Vulkan → Metal 实验驱动…',flush=True)
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            stage=Path(tmp)/'vee'
+            stage.mkdir()
+            subprocess.run(['/usr/bin/tar','-xzf',str(archive),'-C',str(stage)],check=True)
+            if not ready(stage):
+                raise RuntimeError('Vee 运行组件解压不完整')
+            stage.rename(dest)
+    return dest
+
+
 def session(base,runtime,assets,*,test_monitor=False):
     base=Path(base).resolve()
     runtime=Path(runtime).resolve()
@@ -302,9 +333,7 @@ def session(base,runtime,assets,*,test_monitor=False):
     venus=None
     env=os.environ.copy()
     if base.name=='pc' and os.getenv('MACMONY_QUALITY')=='venus':
-        venus=runtime.parent/'vee-11.1.4-7'
-        if not all((venus/p).is_file() for p in ['bin/qemu-system-aarch64','libexec/virgl_render_server','lib/libMoltenVK.dylib']):
-            raise RuntimeError('未找到 Venus 组件，请在显示设置中切回 MetalFX')
+        venus=ensure_venus(runtime.parent,Path(assets))
         env.update(RENDER_SERVER_EXEC_PATH=str(venus/'libexec/virgl_render_server'),
                    DYLD_FALLBACK_LIBRARY_PATH=str(venus/'lib'),MVK_CONFIG_LOG_LEVEL='1')
     if not venus and not shutil.which('qemu-system-aarch64'):

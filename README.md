@@ -3,7 +3,7 @@
   <h1>Macmony</h1>
   <p>想在 Mac 上跑鸿蒙，就动手试了试。<br>I wanted to run HarmonyOS on a Mac, so I gave it a try.</p>
   <p>
-    <a href="https://github.com/Eason206/Macmony/releases/tag/v1.0.0"><strong>下载 v1.0.0 · Download v1.0.0</strong></a> ·
+    <a href="https://github.com/Eason206/Macmony/releases/tag/v1.1.0"><strong>下载 v1.1.0 · Download v1.1.0</strong></a> ·
     <a href="docs/DEVELOPMENT.md">自己编译 · Build from source</a> ·
     <a href="https://github.com/Eason206/Macmony/issues">提个 Issue · Report an issue</a>
   </p>
@@ -22,6 +22,14 @@
 
 后来终于看到了蓝色的小箭头。点一下，出来的是华为的「选择语言」。这个瞬间还挺开心的。
 
+### 1.1，把我这台 M5 上试的驱动也带上了
+
+[Issue #1](https://github.com/Eason206/Macmony/issues/1) 里有位朋友跟我用的是同款 MacBook Air。回头一看，上一版压根没把我本机的实验驱动打进去。这次把 Venus 和配套的 Vee、MoltenVK 一起装进了下载包，也改了触控板连续滚动的处理。
+
+用 Apple Silicon 和 macOS 26 或更新版本，在 MateBook 的「虚拟机设置 → 显示清晰度」选择「Vulkan → Metal · 实验性」，保存后重启虚拟机。第一次会从应用内解压约 400 MB。它通过 Metal 转译 Vulkan，属于实验性的虚拟 GPU 加速。
+
+**日常用建议先留在默认模式。** 我在 M5 上试到登录阶段，渲染进程仍会崩溃。遇到黑屏或花屏，停止虚拟机，切回 MetalFX 或原生 2.5K。实验模式的内部渲染尺寸低于原生 2.5K。[驱动说明](vm/venus/README.md)
+
 ### 1.0，终于能把壁纸看清了
 
 之前 MateBook 能开机，能看到密码框，偏偏打不进去字。等键盘能用了，又盯着一片黑的桌面查了好久。最后发现，锁屏和桌面用的是同一段 3 秒的视频。
@@ -29,7 +37,7 @@
 这版让实体键盘在开机时就接入，去掉了全屏右上角的悬浮键盘。还改了几个会让天气、浏览器和主题闪退的图形初始化问题。老用户如果还在看黑色背景，可以试试[原厂动态壁纸修复工具](docs/WALLPAPER.md)。它需要手动运行一次。
 
 > [!IMPORTANT]
-> **v1.0.0** 电脑版默认使用 MetalFX 放大画面。想试原生 2.5K，可以在虚拟机设置里切换，重启后生效。鸿蒙内部仍用 CPU 软件渲染，部分设备可能黑屏或卡住。应用尚未通过 Apple 公证。
+> **v1.1.0** 电脑版默认使用 MetalFX 放大画面。想试原生 2.5K，可以在虚拟机设置里切换，重启后生效。这两种模式下鸿蒙内部使用 CPU 软件渲染，部分设备可能黑屏或卡住。应用尚未通过 Apple 公证。
 
 ### 怎么跑
 
@@ -74,12 +82,18 @@ The first time I saw the HarmonyOS boot animation on my Mac, I thought I was alm
 
 Eventually I saw the little blue arrow. I clicked it, and Huawei's "Choose your language" screen appeared. That moment made me pretty happy.
 
+### New in 1.1
+
+The Apple Silicon download now includes the experimental Venus driver and the matching Vee and MoltenVK runtime. Trackpad scrolling now follows continuous gestures. On macOS 26 or later, choose **Vulkan → Metal** in MateBook VM display settings, save and restart the VM. The first experimental launch extracts around 400 MB locally.
+
+This is a translated virtual GPU with a lower internal resolution than native 2.5K. **The renderer crashed during login on an M5 test machine.** For everyday use, stay on MetalFX or native 2.5K. Both remain available if the experiment fails. [Technical notes](vm/venus/README.md)
+
 ### What changed in 1.0
 
 The MateBook now registers its keyboard at boot. The floating keyboard button is gone, and the graphics fixes address startup crashes in Weather, Browser and Themes. If the lock screen and desktop are both black, try the [optional wallpaper converter](docs/WALLPAPER.md). It runs locally and requires a separate step.
 
 > [!IMPORTANT]
-> **v1.0.0** uses MetalFX upscaling by default on the PC profile. You can select native 2.5K in VM settings and restart. HarmonyOS still renders on the CPU. Black screens and freezes can still occur. The app is not notarized by Apple.
+> **v1.1.0** uses MetalFX upscaling by default on the PC profile. You can select native 2.5K in VM settings and restart. Both of those modes use CPU rendering in HarmonyOS. Black screens and freezes can still occur. The app is not notarized by Apple.
 
 ### How to run
 

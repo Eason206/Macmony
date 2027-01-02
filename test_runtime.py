@@ -414,6 +414,34 @@ class FrameWatchTests(unittest.TestCase):
         self.assertFalse(w.probe(132))
 
 class VenusTests(unittest.TestCase):
+    def test_bundled_runtime(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import harmony_guest as h
+        with tempfile.TemporaryDirectory() as td:
+            assets=Path(td)
+            root=assets/'runtimes'
+            archive=assets/'venus/vee.tar.gz'
+            archive.parent.mkdir()
+            archive.write_bytes(b'corrupt')
+            with self.assertRaises(RuntimeError):
+                h.ensure_venus(root,assets)
+            self.assertFalse((root/'vee-11.1.4-7').exists())
+            pkg=assets/'pkg'
+            (pkg/'share/qemu').mkdir(parents=True)
+            for name in ['bin/qemu-system-aarch64','libexec/virgl_render_server','lib/libMoltenVK.dylib']:
+                f=pkg/name
+                f.parent.mkdir()
+                f.touch(mode=0o755)
+            subprocess.run(['/usr/bin/tar','-czf',archive,'-C',pkg,'.'],check=True)
+            with patch.object(h,'VEE_SHA256',hashlib.sha256(archive.read_bytes()).hexdigest()):
+                dest=h.ensure_venus(root,assets)
+            archive.unlink()
+            self.assertEqual(h.ensure_venus(root,assets),dest)
+            self.assertTrue((dest/'lib/libMoltenVK.dylib').is_file())
+
     def test_stream_and_flags(self):
         import tempfile
         from pathlib import Path

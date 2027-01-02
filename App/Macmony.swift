@@ -38,8 +38,10 @@ final class Session: ObservableObject {
     static func defaultCores(for device:String)->Int { 2 }
     static var supportsVenus:Bool {
         guard #available(macOS 26,*) else {return false}
-        return FileManager.default.isExecutableFile(atPath:home.appendingPathComponent("runtimes/vee-11.1.4-7/bin/qemu-system-aarch64").path)
-            && FileManager.default.fileExists(atPath:assets.appendingPathComponent("venus/front.so").path)
+        let files=FileManager.default
+        let bundled=files.fileExists(atPath:assets.appendingPathComponent("venus/vee.tar.gz").path)
+        let installed=files.isExecutableFile(atPath:home.appendingPathComponent("runtimes/vee-11.1.4-7/bin/qemu-system-aarch64").path)
+        return (bundled || installed) && files.fileExists(atPath:assets.appendingPathComponent("venus/front.so").path)
     }
     @Published var quality="balanced"
     @Published var lite=true

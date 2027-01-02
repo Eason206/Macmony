@@ -37,10 +37,7 @@ code=code.replace(ratio+'10',ratio+'3000').replace(exception,'')
 # Keep the lazy host-side fallback for phones and older guests.
 assert code.count('inputs(c);')==1
 code=code.replace('inputs(c);',r'inputs(c); if(c.get("device.model")=="HAD-W24" && input[2]<0){ input[2]=input_device(2,"msh keyboard","PROP=0\nEV=100003\nKEY=1ffffffffffffff ffffffffffffffff ffffffffffffffff fffffffffffffffe\n"); }')
-# The desktop can explicitly request the firmware's full glass material.
-material='c.get("rows").empty()||careful>0?"2":c.get("glass","1")'
-assert code.count(material)==1
-code=code.replace(material,'c.get("device.model")=="HAD-W24" ? c.get("glass","2") : ('+material+')')
+# Keep the tested guest's software-renderer material fallback.
 old='std::min(W,H)*160/360'
 assert code.count(old)==1
 code=code.replace(old,'c.num("dpi",std::min(W,H)*160/360)')

@@ -41,10 +41,10 @@ struct VMSettings: View {
                 }
                 if session.pc {
                     if quality=="venus" {
-                        Text("实验驱动可能出现花屏或在登录时退出。遇到问题请切回 MetalFX。")
+                        Text("首次使用约需 400 MB 空间。实验驱动可能花屏或在登录时退出，遇到问题请切回 MetalFX。")
                             .font(.callout).foregroundStyle(.secondary)
                     }
-                    Toggle("完整玻璃效果（实验性）",isOn:$glass)
+                    Toggle("界面动画和玻璃效果（按渲染器支持）",isOn:$glass)
                     if glass {
                         Text("增加渲染负载，可能导致卡顿或黑屏。").font(.caption).foregroundStyle(.secondary)
                     }

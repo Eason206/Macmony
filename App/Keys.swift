@@ -56,6 +56,17 @@ struct DesktopPanel: NSViewRepresentable {
         private var pressed=Set<UInt16>()
         private var active=false
         private var lastScroll:TimeInterval=0
+        private var scrollOrigin:CGPoint?
+        private var scrollOffset=CGPoint.zero
+        private var scrolling=false
+        private var lastMove:TimeInterval=0
+        private func finishScroll() {
+            if scrolling {session?.send("lift")}
+            scrolling=false
+            scrollOrigin=nil
+            scrollOffset = .zero
+            lastMove=0
+        }
         // Host cursor stays visible. Clicks are absolute contacts, so the
         // guest's cursor speed or acceleration cannot displace a click.
         override func resetCursorRects() {
@@ -115,6 +126,7 @@ struct DesktopPanel: NSViewRepresentable {
             }
         }
         @objc func releaseHeld(){
+            finishScroll()
             for code in pressed {
                 if let key=evKeys[code]{ session?.send("key \(key) 0") }
             }
@@ -132,13 +144,16 @@ struct DesktopPanel: NSViewRepresentable {
         override func keyUp(with event:NSEvent){deliver(event,false)}
         override func flagsChanged(with event:NSEvent){deliver(event,!pressed.contains(event.keyCode))}
         private func contact(_ event:NSEvent){
-            let p=convert(event.locationInWindow,from:nil)
+            contact(convert(event.locationInWindow,from:nil))
+        }
+        private func contact(_ p:CGPoint){
             guard bounds.width>0,bounds.height>0 else{return}
             func unit(_ pos:CGFloat,_ size:CGFloat)->Int { Int(max(0,min(1,pos/size))*32767) }
             session?.send("point \(unit(p.x,bounds.width)) \(unit(p.y,bounds.height))")
         }
         override func mouseDown(with event:NSEvent){
             window?.makeFirstResponder(self)
+            finishScroll()
             active=true
             contact(event)
         }
@@ -147,10 +162,36 @@ struct DesktopPanel: NSViewRepresentable {
             if active {session?.send("lift");active=false;focusPanel()}
         }
         override func scrollWheel(with event:NSEvent){
-            guard !active,abs(event.scrollingDeltaY)>0, event.timestamp-lastScroll>0.17,
-                  bounds.width>0,bounds.height>0 else{return}
-            lastScroll=event.timestamp
+            guard !active,bounds.width>0,bounds.height>0 else{return}
             let p=convert(event.locationInWindow,from:nil)
+            // Trackpads deliver a stream of deltas. Let the guest handle inertia
+            // after lift instead of queueing timed swipes in the input pipe.
+            if !event.momentumPhase.isEmpty {finishScroll();return}
+            if event.hasPreciseScrollingDeltas && !event.phase.isEmpty {
+                if event.phase.contains(.cancelled) {finishScroll();return}
+                if event.phase.contains(.mayBegin) {return}
+                if event.phase.contains(.began) {finishScroll()}
+                let end=event.phase.contains(.ended)
+                defer {if end {finishScroll()}}
+                if scrollOrigin==nil {scrollOrigin=p}
+                guard let origin=scrollOrigin else{return}
+                scrollOffset.x += event.scrollingDeltaX
+                scrollOffset.y += event.scrollingDeltaY
+                if !scrolling {
+                    // Do not turn a resting finger into a tap.
+                    guard hypot(scrollOffset.x,scrollOffset.y)>=6 else{return}
+                    contact(origin)
+                    scrolling=true
+                }
+                if end || event.timestamp-lastMove>=1.0/60 {
+                    contact(CGPoint(x:origin.x+scrollOffset.x,y:origin.y+scrollOffset.y))
+                    lastMove=event.timestamp
+                }
+                return
+            }
+            finishScroll()
+            guard abs(event.scrollingDeltaY)>0,event.timestamp-lastScroll>0.17 else{return}
+            lastScroll=event.timestamp
             let x=max(0.02,min(0.98,p.x/bounds.width))
             let y=max(0.15,min(0.85,p.y/bounds.height))
             let delta:CGFloat=event.scrollingDeltaY>0 ? 0.12 : -0.12

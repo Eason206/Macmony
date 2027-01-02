@@ -12,7 +12,7 @@ tar xzf "$1/guest-source.tar.gz" -C "$work"
 revision=$(cat "$1/source-revision")
 test "$revision" = a6cef246bb6b3aa2d47d4608f46430f91b525c4a
 git -C build/compat/iDroidmony archive "$revision" drivers/vulkan drivers/link.h | tar xf - -C "$work"
-vk="${VULKAN_HEADERS:-$PWD/build/huawei/newvk/include}"
+vk="${VULKAN_HEADERS:-$PWD/build/compat/vk372/include}"
 test -f "$vk/vulkan/vulkan_ohos.h"
 ndk="${ANDROID_NDK_HOME:-}"
 if [ -z "$ndk" ];then for n in /opt/homebrew/share/android-commandlinetools/ndk/*;do ndk=$n;done;fi
