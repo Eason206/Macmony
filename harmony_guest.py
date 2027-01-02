@@ -296,22 +296,67 @@ class FrameWatch:
 
 
 VEE_SHA256='316eee6b97b65fb95890b0772af814ea492c8c6305e5c1b8458cba38cba27082'
+KK_VERSION='steamac-1.15.2'
+
+
+def kk_ready(path):
+    kk=path/'kk'
+    try:
+        if (kk/'.version').read_text().strip()!=KK_VERSION:
+            return False
+    except OSError:
+        return False
+    return (all((kk/p).is_file() for p in ('lib/libvulkan.1.dylib','lib/libvulkan_kosmickrisp.dylib'))
+            and (kk/'share/vulkan/icd.d/KosmicKrisp_icd.json').is_file())
+
+
+def install_kk(path, assets, final):
+    src=assets/'venus/kk'
+    if not all((src/p).is_file() for p in ('lib/libvulkan.1.dylib','lib/libvulkan_kosmickrisp.dylib')):
+        raise RuntimeError('KosmicKrisp 运行组件缺失，请重新安装 Macmony')
+    stage=path/'.kk-new'
+    if stage.exists():
+        shutil.rmtree(stage)
+    shutil.copytree(src,stage)
+    for p in (stage/'lib/libvulkan.1.dylib',stage/'lib/libvulkan_kosmickrisp.dylib'):
+        p.chmod(0o755)
+    icd=stage/'share/vulkan/icd.d/KosmicKrisp_icd.json'
+    icd.parent.mkdir(parents=True,exist_ok=True)
+    icd.write_text('{"file_format_version":"1.0.1","ICD":{"api_version":"1.4.363","library_path":"'
+                   +str((final/'kk/lib/libvulkan_kosmickrisp.dylib').resolve())+'"}}\n')
+    (stage/'.version').write_text(KK_VERSION+'\n')
+    old=path/'kk.old'
+    if old.exists():
+        shutil.rmtree(old)
+    if (path/'kk').exists():
+        (path/'kk').rename(old)
+    stage.rename(path/'kk')
+    if old.exists():
+        shutil.rmtree(old)
 
 
 def ensure_venus(root, assets):
-    """Extract the pinned, signed Vee runtime only when explicitly selected."""
+    """Extract the pinned, signed Vee runtime and KosmicKrisp only when selected."""
     dest=root/'vee-11.1.4-7'
-    def ready(path):
+    def base_ready(path):
         return (all((path/p).is_file() and os.access(path/p,os.X_OK)
                     for p in ('bin/qemu-system-aarch64','libexec/virgl_render_server'))
                 and (path/'lib/libMoltenVK.dylib').is_file() and (path/'share/qemu').is_dir())
+    def ready(path):
+        return base_ready(path) and kk_ready(path)
     root.mkdir(parents=True,exist_ok=True)
     with (root/'.vee-install.lock').open('a+b') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         if ready(dest):
             return dest
         if dest.exists():
-            raise RuntimeError('Vee 运行组件不完整，请移走 runtimes/vee-11.1.4-7 后重试')
+            if not base_ready(dest):
+                raise RuntimeError('Vee 运行组件不完整，请移走 runtimes/vee-11.1.4-7 后重试')
+            print('正在准备 Vulkan → Metal 实验驱动…',flush=True)
+            install_kk(dest,assets,dest)
+            if not ready(dest):
+                raise RuntimeError('KosmicKrisp 运行组件安装不完整')
+            return dest
         archive=assets/'venus/vee.tar.gz'
         if not archive.is_file() or hashlib.sha256(archive.read_bytes()).hexdigest()!=VEE_SHA256:
             raise RuntimeError('Vee 运行组件缺失或校验失败，请重新安装 Macmony')
@@ -320,8 +365,11 @@ def ensure_venus(root, assets):
             stage=Path(tmp)/'vee'
             stage.mkdir()
             subprocess.run(['/usr/bin/tar','-xzf',str(archive),'-C',str(stage)],check=True)
-            if not ready(stage):
+            if not base_ready(stage):
                 raise RuntimeError('Vee 运行组件解压不完整')
+            install_kk(stage,assets,dest)
+            if not ready(stage):
+                raise RuntimeError('KosmicKrisp 运行组件安装不完整')
             stage.rename(dest)
     return dest
 
@@ -334,8 +382,10 @@ def session(base,runtime,assets,*,test_monitor=False):
     env=os.environ.copy()
     if base.name=='pc' and os.getenv('MACMONY_QUALITY')=='venus':
         venus=ensure_venus(runtime.parent,Path(assets))
+        icd=str(venus/'kk/share/vulkan/icd.d/KosmicKrisp_icd.json')
         env.update(RENDER_SERVER_EXEC_PATH=str(venus/'libexec/virgl_render_server'),
-                   DYLD_FALLBACK_LIBRARY_PATH=str(venus/'lib'),MVK_CONFIG_LOG_LEVEL='1')
+                   DYLD_FALLBACK_LIBRARY_PATH=str(venus/'kk/lib')+':'+str(venus/'lib'),
+                   VK_DRIVER_FILES=icd,VK_ICD_FILENAMES=icd,MVK_CONFIG_LOG_LEVEL='1')
     if not venus and not shutil.which('qemu-system-aarch64'):
         raise RuntimeError('未找到 QEMU，请先安装 Homebrew 的 qemu 软件包')
     width,height,_=display_for(base.name)

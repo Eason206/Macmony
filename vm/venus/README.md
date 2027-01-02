@@ -1,6 +1,8 @@
 # Experimental MateBook renderer
 
-The Macmony PC profile can use an optional local Venus backend on Apple Silicon with macOS 26 or newer. It forwards guest Vulkan through VirtIO, virglrenderer and MoltenVK. This is mediated rendering, with a CPU copy of the presented image. It does not give the guest exclusive access to the GPU.
+The Macmony PC profile can use an optional local Venus backend on Apple Silicon with macOS 26 or newer. It forwards guest Vulkan through VirtIO, virglrenderer and KosmicKrisp. This is mediated rendering, with a CPU copy of the presented image. It does not give the guest exclusive access to the GPU.
+
+The Vulkan loader comes from UTM 5.0.9 and the ICD is the patched KosmicKrisp build published in FX Steam Launcher 1.15.2. `vm/venus/kk-bundle.sh` downloads both fixed-version archives, verifies their SHA-256 and stages the loader, ICD and license texts. `ensure_venus` installs them under `runtimes/vee-11.1.4-7/kk` and points `VK_DRIVER_FILES` at the generated ICD manifest.
 
 The tested host runtime was [Vee qemu-11.1.4-vee7](https://github.com/Benehiko/vee/releases/tag/qemu-11.1.4-vee7), Darwin ARM64 archive SHA-256 `316eee6b97b65fb95890b0772af814ea492c8c6305e5c1b8458cba38cba27082`. Since v1.1.0 the release includes this unmodified archive. The first experimental boot verifies its SHA-256 and extracts it locally into the Macmony Application Support directory under `runtimes/vee-11.1.4-7`. The bin, lib, libexec and share directories must stay together. See [upstream backend requirements](https://github.com/Benehiko/vee/blob/main/docs/venus-macos.md).
 
@@ -8,4 +10,4 @@ Local builds include Venus by default. Set `MACMONY_BUILD_VENUS=0` to omit it. S
 
 The original shared buffer path returns an empty memory type mask on this device. staging.inc uses host-visible coherent memory and copies rows to the native DMA buffer after queue completion. stream.inc sends the latest RGBX frame to the Mac via a private virtio serial port. Each frame starts with four little-endian UInt32 fields (magic 0x5852474d, width, height, byte count). No TCP listener is required.
 
-Known limits include green video frames during boot, incomplete multi-plane format support, stalls on synchronous readback and a reproducible MoltenVK bindMetalResources crash on the login screen of a test profile. Do not use this experimental mode for important unsaved work. Choose MetalFX for normal use. A renderer error offers a user-confirmed restart in MetalFX mode.
+The bundled KosmicKrisp driver replaces the earlier MoltenVK path. With it, an isolated PC boot reaches the HarmonyOS desktop (`state running`, about 3 pictures/s) using the unmodified guest front. Known limits include green video frames during boot, incomplete multi-plane format support, verbose KosmicKrisp encoder diagnostics on the serial log and stalls on synchronous readback. Compatibility of the bundled patched binary with every Mac and HarmonyOS app is not yet exhaustively tested; do not use this experimental mode for important unsaved work. Choose MetalFX for normal use. A renderer error offers a user-confirmed restart in MetalFX mode.

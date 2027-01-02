@@ -435,12 +435,23 @@ class VenusTests(unittest.TestCase):
                 f=pkg/name
                 f.parent.mkdir()
                 f.touch(mode=0o755)
+            kk=assets/'venus/kk'
+            (kk/'lib').mkdir(parents=True)
+            for name in ['libvulkan.1.dylib','libvulkan_kosmickrisp.dylib']:
+                (kk/'lib'/name).write_bytes(b'kk')
             subprocess.run(['/usr/bin/tar','-czf',archive,'-C',pkg,'.'],check=True)
             with patch.object(h,'VEE_SHA256',hashlib.sha256(archive.read_bytes()).hexdigest()):
                 dest=h.ensure_venus(root,assets)
             archive.unlink()
             self.assertEqual(h.ensure_venus(root,assets),dest)
             self.assertTrue((dest/'lib/libMoltenVK.dylib').is_file())
+            self.assertTrue(h.kk_ready(dest))
+            icd=dest/'kk/share/vulkan/icd.d/KosmicKrisp_icd.json'
+            self.assertIn(str(dest/'kk/lib/libvulkan_kosmickrisp.dylib'),icd.read_text())
+            # Existing Vee runtimes are upgraded in place with the new driver.
+            (dest/'kk/.version').write_text('old')
+            self.assertEqual(h.ensure_venus(root,assets),dest)
+            self.assertTrue(h.kk_ready(dest))
 
     def test_stream_and_flags(self):
         import tempfile

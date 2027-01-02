@@ -24,11 +24,11 @@
 
 ### 1.1，把我这台 M5 上试的驱动也带上了
 
-[Issue #1](https://github.com/Eason206/Macmony/issues/1) 里有位朋友跟我用的是同款 MacBook Air。回头一看，上一版压根没把我本机的实验驱动打进去。这次把 Venus 和配套的 Vee、MoltenVK 一起装进了下载包，也改了触控板连续滚动的处理。
+[Issue #1](https://github.com/Eason206/Macmony/issues/1) 里有位朋友跟我用的是同款 MacBook Air。回头一看，上一版压根没把我本机的实验驱动打进去。这次把 Venus 和配套的 Vee 运行组件装进了下载包，并换成 UTM 的 Vulkan loader 与修补过的 KosmicKrisp 驱动，也改了触控板连续滚动的处理。
 
 用 Apple Silicon 和 macOS 26 或更新版本，在 MateBook 的「虚拟机设置 → 显示清晰度」选择「Vulkan → Metal · 实验性」，保存后重启虚拟机。第一次会从应用内解压约 400 MB。它通过 Metal 转译 Vulkan，属于实验性的虚拟 GPU 加速。
 
-**日常用建议先留在默认模式。** 我在 M5 上试到登录阶段，渲染进程仍会崩溃。遇到黑屏或花屏，停止虚拟机，切回 MetalFX 或原生 2.5K。实验模式的内部渲染尺寸低于原生 2.5K。[驱动说明](vm/venus/README.md)
+**日常用建议先留在默认模式。** 在 M5 的独立启动测试中，这套 KosmicKrisp 路径已经能越过原来的 MoltenVK 崩溃并进入 HarmonyOS 桌面（约 3 帧/秒），但还没有在所有机型和应用上逐一验证。遇到黑屏或花屏，停止虚拟机，切回 MetalFX 或原生 2.5K。实验模式的内部渲染尺寸低于原生 2.5K。[驱动说明](vm/venus/README.md)
 
 ### 1.0，终于能把壁纸看清了
 
@@ -84,9 +84,9 @@ Eventually I saw the little blue arrow. I clicked it, and Huawei's "Choose your 
 
 ### New in 1.1
 
-The Apple Silicon download now includes the experimental Venus driver and the matching Vee and MoltenVK runtime. Trackpad scrolling now follows continuous gestures. On macOS 26 or later, choose **Vulkan → Metal** in MateBook VM display settings, save and restart the VM. The first experimental launch extracts around 400 MB locally.
+The Apple Silicon download now includes the experimental Venus driver and the matching Vee runtime. Trackpad scrolling now follows continuous gestures. On macOS 26 or later, choose **Vulkan → Metal** in MateBook VM display settings, save and restart the VM. The first experimental launch extracts around 400 MB locally.
 
-This is a translated virtual GPU with a lower internal resolution than native 2.5K. **The renderer crashed during login on an M5 test machine.** For everyday use, stay on MetalFX or native 2.5K. Both remain available if the experiment fails. [Technical notes](vm/venus/README.md)
+This is a translated virtual GPU with a lower internal resolution than native 2.5K. On an M5 test machine, an isolated boot with the bundled UTM Vulkan loader and patched KosmicKrisp driver now gets past the previous MoltenVK crash and reaches the HarmonyOS desktop (about 3 fps); it has not yet been verified on every Mac and app. For everyday use, stay on MetalFX or native 2.5K. Both remain available if the experiment fails. [Technical notes](vm/venus/README.md)
 
 ### What changed in 1.0
 

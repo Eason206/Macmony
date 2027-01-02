@@ -28,6 +28,8 @@ if [ "${MACMONY_BUILD_VENUS:-1}" = 1 ]; then
     mkdir -p "$res/venus"
     for file in host front.so guest-license guest-source.tar.gz source-revision; do cp "build/venus-guest/$file" "$res/venus/"; done
     sh vm/venus/bundle.sh "$res/venus"
+    sh vm/venus/kk-bundle.sh build/venus/kk
+    cp -R build/venus/kk "$res/venus/kk"
     cp vm/venus/* "$res/venus/"
 fi
 cp build/stage build/dispatch build/libmacmony.so build/scanout.bin build/ref/unicorn/msh "$res/"
@@ -40,6 +42,7 @@ cp build-reference.sh "$res/Source/"
 cp build/ref/unicorn/main.cc "$res/Source/main-unicorn.cc"
 mkdir -p "$res/Notices"
 cp notices/* "$res/Notices/"
+cp -R build/venus/kk/licenses "$res/Notices/KosmicKrisp-Mesa"
 cp "$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')/LICENSE.txt" "$res/Notices/Python.txt"
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
