@@ -124,3 +124,7 @@
 "原生 2.5K · 长边 2560 像素" = "Native 2.5K · 2560 px long edge";
 
 "macOS 26 及以上可用内置 QEMU，旧系统请安装 Homebrew QEMU。恢复模式需另备内核和 dtc。" = "Bundled QEMU requires macOS 26 or newer. Install Homebrew QEMU on older systems. Recovery needs a kernel and dtc.";
+
+"虚拟 GPU · Venus → KosmicKrisp → Metal" = "Virtual GPU · Venus → KosmicKrisp → Metal";
+"鸿蒙使用 CPU 渲染，Mac 使用 Metal 显示。" = "HarmonyOS renders on the CPU. Your Mac presents frames with Metal.";
+"Vulkan → MetalFX · 流畅 · 实验性" = "Vulkan → MetalFX · Smooth · Experimental";

@@ -5,7 +5,7 @@ app="$out/Macmony.app"
 res="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$res" build/art
 swiftc -O -target arm64-apple-macos13.0 App/Macmony.swift App/Keys.swift App/PhoneLayout.swift App/PhoneDisplay.swift App/MetalDisplay.swift App/Controls.swift -o "$app/Contents/MacOS/Macmony"
-if xcrun actool App/Macmony.icon --compile build/art --platform macosx --minimum-deployment-target 13.0 --app-icon Macmony --output-partial-info-plist build/art.plist --target-device mac --output-format human-readable-text && test -f build/art/Assets.car; then
+if xcrun --find actool >/dev/null 2>&1 && xcrun actool App/Macmony.icon --compile build/art --platform macosx --minimum-deployment-target 13.0 --app-icon Macmony --output-partial-info-plist build/art.plist --target-device mac --output-format human-readable-text && test -f build/art/Assets.car; then
     cp build/art/Assets.car build/art/Macmony.icns "$res/"
 else
     cp App/Macmony.icns "$res/"
@@ -14,11 +14,11 @@ cp App/Devices/*.png "$res/"
 cp -R App/l10n/*.lproj "$res/"
 cp App/Info.plist "$app/Contents/"
 sh vm/build.sh
-export PATH="/opt/homebrew/opt/llvm/bin:$PATH"
+export PATH="${MACMONY_LLVM_BIN:-/opt/homebrew/opt/llvm/bin}:$PATH"
 python3 vm/guest/deps.py
 mkdir -p "$res/guest"
-cp build/guest/host build/guest/source-revision build/guest/guest-source.tar.gz build/guest/guest-license "$res/guest/"
-cp vm/guest/pointer.py vm/guest/wallpaper.py vm/guest/build-host.sh vm/guest/deps.py vm/guest/desktop.inc "$res/guest/"
+cp build/guest/host build/guest/source-revision build/guest/guest-source.tar.gz build/guest/guest-license build/guest/fastscan "$res/guest/"
+cp vm/guest/pointer.py vm/guest/wallpaper.py vm/guest/build-host.sh vm/guest/deps.py vm/guest/desktop.inc vm/guest/fastscan.inc vm/guest/usbport.inc "$res/guest/"
 sh vm/graphics/build.sh
 cp build/graphics-pc/front.so "$res/guest/pc-vulkan.so"
 mkdir -p "$res/guest/graphics"
@@ -44,8 +44,11 @@ cp build-reference.sh "$res/Source/"
 cp build/ref/unicorn/main.cc "$res/Source/main-unicorn.cc"
 mkdir -p "$res/Notices"
 cp notices/* "$res/Notices/"
-cp -R build/venus/kk/licenses "$res/Notices/KosmicKrisp-Mesa"
-cp "$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')/LICENSE.txt" "$res/Notices/Python.txt"
+cp LICENSE "$res/Notices/Macmony-AGPL-3.0.txt"
+if [ "${MACMONY_BUILD_VENUS:-1}" = 1 ]; then
+    cp -R build/venus/kk/licenses "$res/Notices/KosmicKrisp-Mesa"
+fi
+cp "$("${PY:-.venv/bin/python}" -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')/LICENSE.txt" "$res/Notices/Python.txt"
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 ditto -c -k --norsrc --noextattr --keepParent "$app" "$out/Macmony-arm64.zip"

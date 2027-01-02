@@ -22,6 +22,12 @@
 
 后来终于看到了蓝色的小箭头。点一下，出来的是华为的「选择语言」。这个瞬间还挺开心的。
 
+### 本地构建的显示选项
+
+在 MateBook 的「虚拟机设置」中选「Vulkan → MetalFX · 流畅 · 实验性」，保存并重启。这个模式用虚拟 GPU 渲染，长边为 1280 像素，再由 Mac 放大。想保留更多细节可以选「Vulkan → Metal · 实验性」使用原生 2.5K。遇到花屏或驱动退出时，切回「MetalFX · 2.5K 超分」。后者由鸿蒙在 CPU 上渲染，Mac 负责放大和显示。
+
+新建 MateBook 默认四核，已有虚拟机保留原设置。本地构建采用私有串口传帧，并为开发者选项提供一个未连接的虚拟 USB 端口。下方发布版的测试数据仅供参考。
+
 ### 1.2.1，图标终于不花了
 
 修复了 MateBook 上部分图标、头像和缩略图的条纹。**用实验 GPU 模式不需要自己找 QEMU。** 下载上面的应用 ZIP，进入 MateBook 的虚拟机设置，选「Vulkan → Metal · 实验性」，保存并重启。这个模式要求 Apple Silicon 和 macOS 26 或更新版本，直接使用随包附带的 Vee QEMU 11.1.4，不依赖系统 PATH。
@@ -91,6 +97,10 @@ Then I found out that getting past the CPU was only the beginning — the GPU wa
 The first time I saw the HarmonyOS boot animation on my Mac, I thought I was almost done. Then it just sat there.
 
 Eventually I saw the little blue arrow. I clicked it, and Huawei's "Choose your language" screen appeared. That moment made me pretty happy.
+
+### Display options in source builds
+
+On MateBook, select **Vulkan → MetalFX · Smooth · Experimental** and restart for a 1280-pixel long edge with virtual GPU rendering and host upscaling. **Vulkan → Metal** keeps the native 2.5K resolution. For a software-rendered fallback, choose **MetalFX · 2.5K upscaling**. New PC profiles use four cores. Existing preferences are preserved. The release measurements below refer to earlier builds.
 
 ### New in 1.2.1
 

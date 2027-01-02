@@ -26,7 +26,7 @@ final class Session: ObservableObject {
         let prefs=UserDefaults.standard
         let saved=prefs.string(forKey:device+".displayQualityV2")
         quality=saved ?? (device=="pc" ? "metal":"balanced")
-        if quality=="venus" && !Self.supportsVenus {quality="metal"}
+        if Self.usesVenus(quality) && !Self.supportsVenus {quality="metal"}
         lite=prefs.object(forKey:device+".lite") as? Bool ?? true
         glass=prefs.object(forKey:device+".glass") as? Bool ?? (device=="pc")
         network=prefs.bool(forKey:device+".network")
@@ -35,7 +35,8 @@ final class Session: ObservableObject {
         if ![2,4,6,8].contains(cpus){ cpus=Self.defaultCores(for:device) }
         if ![3072,4096,6144,8192].contains(memory){ memory=4096 }
     }
-    static func defaultCores(for device:String)->Int { 2 }
+    static func defaultCores(for device:String)->Int { device=="pc" ? 4 : 2 }
+    static func usesVenus(_ quality:String)->Bool { quality=="venus" || quality=="venus-fx" }
     static var supportsVenus:Bool {
         guard #available(macOS 26,*) else {return false}
         let files=FileManager.default
@@ -43,6 +44,7 @@ final class Session: ObservableObject {
         let installed=files.isExecutableFile(atPath:home.appendingPathComponent("runtimes/vee-11.1.4-7/bin/qemu-system-aarch64").path)
         return (bundled || installed) && files.fileExists(atPath:assets.appendingPathComponent("venus/front.so").path)
             && files.fileExists(atPath:assets.appendingPathComponent("venus/headless-cocoa.dylib").path)
+            && files.fileExists(atPath:assets.appendingPathComponent("venus/kk/lib/libvulkan_kosmickrisp.dylib").path)
     }
     @Published var quality="balanced"
     @Published var lite=true
@@ -173,7 +175,7 @@ final class Session: ObservableObject {
         send("drag \(coord(from)) \(coord(to)) \(Int(duration*1000))")
     }
     private func connectDisplay(_ path:String, task:Process) {
-        guard !displaying, path.hasPrefix("/tmp/macmony-"), (path.hasSuffix("/display.sock") || path.hasSuffix("/venus.sock")),
+        guard !displaying, path.hasPrefix("/tmp/macmony-"), (path.hasSuffix("/display.sock") || path.hasSuffix("/venus.sock") || path.hasSuffix("/scanout.sock")),
               !path.contains("..") else {return}
         displaying=true
         displayStarted=Date()

@@ -11,17 +11,13 @@ struct Shared {
     Shared*next;
     VkImage image;
     u32 height,stride,width;
-    size_t binding;
+    size_t start,pitch; // byte offset and row pitch of the bound linear image
 };
 static Shared *list=nullptr;
 static Lock guard;
 static void uploadFilm(Shared*v){
-    if(!filmFormat(v->format)||!v->image)return;
-    VkImageSubresource sub{VK_IMAGE_ASPECT_COLOR_BIT,0,0};
-    VkSubresourceLayout layout{};
-    D(vkGetImageSubresourceLayout)(v->dev,v->image,&sub,&layout);
-    if(layout.offset>=v->capacity)return;
-    unpackFilm((unsigned char*)v->mapping+layout.offset,v->capacity-layout.offset,layout.rowPitch,
+    if(!v->image||!v->pitch)return;
+    unpackFilm((unsigned char*)v->mapping+v->start,v->capacity-v->start,v->pitch,
                (const unsigned char*)v->native,v->n,v->stride,v->width,v->height,v->format);
 }
 static size_t activeBytes(const Shared*v){
@@ -32,17 +28,6 @@ static size_t activeBytes(const Shared*v){
         case 39:return (size_t)v->width*8;
         default:return 0;
     }
-}
-static void uploadNative(Shared*v){
-    if(filmFormat(v->format)){uploadFilm(v);return;}
-    if(!v->image||!activeBytes(v))return;
-    VkImageSubresource sub{VK_IMAGE_ASPECT_COLOR_BIT,0,0};
-    VkSubresourceLayout layout{};
-    D(vkGetImageSubresourceLayout)(v->dev,v->image,&sub,&layout);
-    if(v->binding>=v->capacity||layout.offset>=v->capacity-v->binding)return;
-    size_t start=v->binding+layout.offset;
-    copyRows((char*)v->mapping+start,v->capacity-start,layout.rowPitch,
-             v->native,v->n,v->stride,activeBytes(v),v->height);
 }
 static VkResult import(VkDevice d,int fd,const void*next,VkDeviceMemory*out,const BufferHandle*bh,VkImage img=VK_NULL_HANDLE){
     off_t n=lseek(fd,0,SEEK_END);
@@ -69,11 +54,9 @@ static VkResult import(VkDevice d,int fd,const void*next,VkDeviceMemory*out,cons
     if(native==MAP_FAILED){D(vkUnmapMemory)(d,*out);D(vkFreeMemory)(d,*out,nullptr);return VK_ERROR_MEMORY_MAP_FAILED;}
 
     Shared *v=new Shared{d,*out,m,native,(size_t)n,(size_t)size,bh->format,nullptr};
-    v->image=img?img:(a?a->image:VK_NULL_HANDLE);
     v->height=bh->height; v->width=bh->width; v->stride=bh->stride;
     if(!filmFormat(v->format)&&(!img||!activeBytes(v)))memcpy(m,native,n);
-    uploadNative(v);
-    note("mapped",v->image!=VK_NULL_HANDLE,bh->stride,bh->format);
+    note("mapped",img!=VK_NULL_HANDLE,bh->stride,bh->format);
     guard.lock();v->next=list;list=v;guard.unlock();
     return VK_SUCCESS;
 }
@@ -92,9 +75,31 @@ API void x_vkFreeMemory(VkDevice d,VkDeviceMemory m,const VkAllocationCallbacks*
     releaseMapping(d,m);D(vkFreeMemory)(d,m,c);
 }
 
+// A linear image has a fixed layout for the lifetime of its binding. Query
+// it once after a successful bind, not on every present or video barrier.
 static void associate(VkDevice d,VkImage img,VkDeviceMemory mem,size_t off){
     guard.lock();
-    for(Shared*v=list;v;v=v->next)if(v->dev==d&&v->mem==mem){v->image=img;v->binding=off;uploadNative(v);}
+    for(Shared*v=list;v;v=v->next)if(v->dev==d&&v->mem==mem){
+        VkImageSubresource sub{VK_IMAGE_ASPECT_COLOR_BIT,0,0};
+        VkSubresourceLayout layout{};
+        D(vkGetImageSubresourceLayout)(d,img,&sub,&layout);
+        v->image=VK_NULL_HANDLE;
+        if(!layout.rowPitch||off>=v->capacity||layout.offset>=v->capacity-off)break;
+        v->image=img;
+        v->start=off+layout.offset;
+        v->pitch=layout.rowPitch;
+        if(filmFormat(v->format))uploadFilm(v);
+        else if(size_t width=activeBytes(v))
+            copyRows((char*)v->mapping+v->start,v->capacity-v->start,v->pitch,
+                     v->native,v->n,v->stride,width,v->height);
+        break;
+    }
+    guard.unlock();
+}
+static void forgetImage(VkDevice d,VkImage img){
+    guard.lock();
+    for(Shared*v=list;v;v=v->next)
+        if(v->dev==d&&v->image==img)v->image=VK_NULL_HANDLE;
     guard.unlock();
 }
 API VkResult x_vkBindImageMemory(VkDevice d,VkImage img,VkDeviceMemory mem,VkDeviceSize off){
@@ -102,24 +107,25 @@ API VkResult x_vkBindImageMemory(VkDevice d,VkImage img,VkDeviceMemory mem,VkDev
     if(!r)associate(d,img,mem,off);
     return r;
 }
+static VkResult bindNative(VkDevice d,VkImage img,const BufferHandle*h,VkDeviceMemory*out){
+    VkDeviceMemory mem=VK_NULL_HANDLE;
+    VkResult r=import(d,h->fd,nullptr,&mem,h,img);
+    if(r)return r;
+    r=x_vkBindImageMemory(d,img,mem,0);
+    if(r)x_vkFreeMemory(d,mem,nullptr);
+    else *out=mem;
+    return r;
+}
 static void publish(VkImage img){
     guard.lock();
-    for(Shared*v=list;v;v=v->next)if(img && v->image==img && !filmFormat(v->format)){
-        VkImageSubresource sub{VK_IMAGE_ASPECT_COLOR_BIT,0,0};
-        VkSubresourceLayout layout{};
-        D(vkGetImageSubresourceLayout)(v->dev,img,&sub,&layout);
-        note("publish",layout.rowPitch,layout.offset,v->stride);
-        if(v->binding<v->capacity&&layout.offset<v->capacity-v->binding){
-            size_t start=v->binding+layout.offset;
-            size_t width=activeBytes(v);
-            if(!width)width=layout.rowPitch<v->stride?layout.rowPitch:v->stride;
-            copyRows(v->native,v->n,v->stride,(char*)v->mapping+start,
-                     v->capacity-start,layout.rowPitch,width,v->height);
-        }
-        guard.unlock();return;
+    for(Shared*v=list;v;v=v->next)if(img&&v->image==img&&!filmFormat(v->format)){
+        size_t width=activeBytes(v);
+        if(!width)width=v->pitch<v->stride?v->pitch:v->stride;
+        copyRows(v->native,v->n,v->stride,(char*)v->mapping+v->start,
+                 v->capacity-v->start,v->pitch,width,v->height);
+        break;
     }
     guard.unlock();
-    note("unbound");
 }
 
 // A decoder recycles native buffers. Refresh the linear copy when the

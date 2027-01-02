@@ -15,15 +15,34 @@ a=s.index('static VkSemaphore ring')
 b=s.index('API VkResult x_vkSetFrontWindow',a)
 s=s[:a]+'''if(fd)*fd=-1;
  if(n>64)return VK_ERROR_TOO_MANY_OBJECTS;
- VkPipelineStageFlags st[64];for(auto&x:st)x=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+ VkPipelineStageFlags st[64];for(u32 j=0;j<n;j++)st[j]=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
  VkSubmitInfo info={VK_STRUCTURE_TYPE_SUBMIT_INFO,nullptr,n,w,st,0,nullptr,0,nullptr};
- VkResult r=D(vkQueueSubmit)(q,1,&info,VK_NULL_HANDLE);
+ VkResult r=n ? D(vkQueueSubmit)(q,1,&info,VK_NULL_HANDLE) : VK_SUCCESS;
  if(!r)r=D(vkQueueWaitIdle)(q);
  note("wait",r);
  if(!r)publish(img);
  return r;}
 '''+s[b:]
-s=s.replace('import(d,h->fd,w.head,o)','import(d,h->fd,w.head,o,h)').replace('import(d,h->fd,nullptr,&own)','import(d,h->fd,nullptr,&own,h,*o)').replace('import(d,nb->handle->fd,nullptr,&m)','import(d,nb->handle->fd,nullptr,&m,nb->handle,b[i].image)').replace('const VkSemaphore*w,VkImage,int*fd','const VkSemaphore*w,VkImage img,int*fd').replace('E(vkBindImageMemory2)','E(vkBindImageMemory),E(vkBindImageMemory2)').replace('if(!b[i].memory)continue;', 'if(!b[i].memory)continue; associate(d,b[i].image,b[i].memory,b[i].memoryOffset);')
+# Bind through the same staging path for direct, dedicated and deferred
+# imports. A failed bind must release both mappings and the device memory.
+def replace_once(old,new):
+    global s
+    if s.count(old)!=1:
+        raise ValueError('Unexpected Vulkan source: '+old)
+    s=s.replace(old,new)
+
+replace_once('import(d,h->fd,w.head,o)','import(d,h->fd,w.head,o,h)')
+replace_once('import(d,h->fd,nullptr,&own); if(!r)r=D(vkBindImageMemory)(d,*o,own,0)',
+             'bindNative(d,*o,h,&own)')
+replace_once('if(own)D(vkFreeMemory)(d,own,nullptr);','')
+replace_once('import(d,nb->handle->fd,nullptr,&m); if(!r)r=D(vkBindImageMemory)(d,b[i].image,m,0)',
+             'bindNative(d,b[i].image,nb->handle,&m)')
+replace_once('if(VkResult r=D(vkBindImageMemory2)(d,1,b+i))return r;',
+             'if(VkResult r=D(vkBindImageMemory2)(d,1,b+i))return r; '
+             'associate(d,b[i].image,b[i].memory,b[i].memoryOffset);')
+replace_once('const VkSemaphore*w,VkImage,int*fd','const VkSemaphore*w,VkImage img,int*fd')
+replace_once('E(vkBindImageMemory2)','E(vkBindImageMemory),E(vkBindImageMemory2)')
+replace_once('D(vkDestroyImage)(d,i,c);','if(k&&!p.own)forgetImage(d,i); D(vkDestroyImage)(d,i,c);')
 assert 'f->format=yuv?VK_FORMAT_UNDEFINED:vkfmt(m)' in s
 s=s.replace('f->format=yuv?VK_FORMAT_UNDEFINED:vkfmt(m)', 'if(yuv){o->allocationSize=filmSize(h);yuv=false;} f->format=filmFormat(m)?VK_FORMAT_R8G8B8A8_UNORM:vkfmt(m)')
 assert s.count('u32 px=yuv?')==1
@@ -53,7 +72,7 @@ if 'unlink("/dev/dma_heap/system");' in s:
 p.write_text(s)
 p=Path("ios/guest/screen.cc")
 s=p.read_text()
-if "mirror_frame();" not in s:
+if "macmony_present(" not in s and "mirror_frame();" not in s:
     assert s.count("flush(0,H); } } if(!frames++")==1
     s=s.replace('static void show(DMsg',(root/'stream.inc').read_text()+'\nstatic void show(DMsg')
     s=s.replace("flush(0,H); } } if(!frames++","mirror_frame(); } } if(!frames++")

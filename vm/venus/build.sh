@@ -4,7 +4,7 @@ set -eu
 root="$PWD/build/compat/sysroot"
 here="$PWD/vm/venus"
 out="$PWD/build/venus-guest"
-export PATH="/opt/homebrew/opt/llvm/bin:$PATH"
+export PATH="${MACMONY_LLVM_BIN:-/opt/homebrew/opt/llvm/bin}:$PATH"
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -40,4 +40,4 @@ clang++ --target=aarch64-alpine-linux-musl --sysroot="$root" --gcc-install-dir="
 llvm-strip "$out/host"
 printf '%s\n' "$revision" > "$out/source-revision"
 cp LICENSE "$out/guest-license"
-tar -czf "$out/guest-source.tar.gz" LICENSE protocol ios/guest/*.cc ios/guest/*.h ios/guest/desktop.inc drivers
+tar -czf "$out/guest-source.tar.gz" LICENSE protocol ios/guest/*.cc ios/guest/*.h ios/guest/*.inc drivers

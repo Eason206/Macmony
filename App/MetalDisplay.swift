@@ -2,6 +2,40 @@ import SwiftUI
 import MetalKit
 import MetalFX
 
+// A frame can be displayed repeatedly. Keep its shared buffer until both
+// the last Swift reference and the last GPU command have released it.
+final class FrameUpload {
+    let buffer:MTLBuffer
+    let length:Int
+    private let pool:UploadPool
+    fileprivate init(_ buffer:MTLBuffer,length:Int,pool:UploadPool) {
+        self.buffer=buffer;self.length=length;self.pool=pool
+    }
+    deinit {pool.recycle(buffer)}
+}
+
+final class UploadPool {
+    private let device:MTLDevice
+    private let lock=NSLock()
+    private var idle=[MTLBuffer]()
+    init(_ device:MTLDevice) {self.device=device}
+    func take(_ length:Int)->FrameUpload? {
+        lock.lock()
+        let candidate=idle.popLast()
+        lock.unlock()
+        if let candidate,candidate.length>=length {
+            return FrameUpload(candidate,length:length,pool:self)
+        }
+        guard let buffer=device.makeBuffer(length:length,options:.storageModeShared) else {return nil}
+        return FrameUpload(buffer,length:length,pool:self)
+    }
+    fileprivate func recycle(_ buffer:MTLBuffer) {
+        lock.lock()
+        if idle.count<3 {idle.append(buffer)}
+        lock.unlock()
+    }
+}
+
 // The guest delivers RGBX. Preserve channel order, discard X when presenting.
 // All texture reuse is serialized by a single command queue per display.
 final class DisplayGPU {
@@ -12,22 +46,7 @@ final class DisplayGPU {
     private var output: MTLTexture?
     private var scaler: MTLFXSpatialScaler?
     private var size = [Int]()
-    // Completion handlers run on a Metal queue. Only completed uploads
-    // are reusable, even when the window changes size mid-frame.
-    private let poolLock=NSLock()
-    private var idle=[MTLBuffer]()
-    private func takeUpload(_ length:Int)->MTLBuffer? {
-        poolLock.lock()
-        let candidate=idle.popLast()
-        poolLock.unlock()
-        if let candidate,candidate.length>=length {return candidate}
-        return device.makeBuffer(length:length,options:.storageModeShared)
-    }
-    private func recycle(_ upload:MTLBuffer) {
-        poolLock.lock()
-        if idle.count<2 {idle.append(upload)}
-        poolLock.unlock()
-    }
+    private let uploads:UploadPool
     var usesFX: Bool { scaler != nil }
 
     init?() {
@@ -45,7 +64,7 @@ final class DisplayGPU {
               """,options:nil),
               let kernel=lib.makeFunction(name:"displayRGB"),
               let pipeline=try? gpu.makeComputePipelineState(function:kernel) else {return nil}
-        device=gpu;queue=q;present=pipeline
+        device=gpu;queue=q;present=pipeline;uploads=UploadPool(gpu)
     }
 
     func encode(_ image:ScreenFrame, into target:MTLTexture)->MTLCommandBuffer? {
@@ -74,13 +93,25 @@ final class DisplayGPU {
             input=device.makeTexture(descriptor:i)
             if input != nil {size=key}
         }
-        guard let src=input,let upload=takeUpload(image.bytesPerRow*h),
-              let copy=cmd.makeBlitCommandEncoder() else {return nil}
-        _=image.withPixels { pixels in
-            memcpy(upload.contents(),pixels.baseAddress!,pixels.count)
+        let length=image.bytesPerRow*h
+        let upload:FrameUpload
+        if let received=image.upload,received.buffer.device === device {
+            guard received.length==length else {return nil}
+            upload=received
+        } else {
+            // RFB deltas share mutable storage; copy under its read lock.
+            guard let staging=uploads.take(length) else {return nil}
+            let copied=image.withPixels { pixels in
+                guard pixels.count==length,let base=pixels.baseAddress else {return false}
+                staging.buffer.contents().copyMemory(from:base,byteCount:length)
+                return true
+            }
+            guard copied else {return nil}
+            upload=staging
         }
-        cmd.addCompletedHandler { [weak self] _ in self?.recycle(upload) }
-        copy.copy(from:upload,sourceOffset:0,sourceBytesPerRow:image.bytesPerRow,sourceBytesPerImage:image.bytesPerRow*h,
+        guard let src=input,let copy=cmd.makeBlitCommandEncoder() else {return nil}
+        cmd.addCompletedHandler { _ in withExtendedLifetime(upload) {} }
+        copy.copy(from:upload.buffer,sourceOffset:0,sourceBytesPerRow:image.bytesPerRow,sourceBytesPerImage:length,
                   sourceSize:MTLSize(width:w,height:h,depth:1),to:src,destinationSlice:0,destinationLevel:0,destinationOrigin:MTLOrigin())
         copy.endEncoding()
         if let fx=scaler,let dst=output {
@@ -103,8 +134,8 @@ struct MetalDisplay:NSViewRepresentable {
         surface.device=surface.renderer?.device
         surface.framebufferOnly=false
         surface.isPaused=true;surface.enableSetNeedsDisplay=true
-        surface.onError={failed=true}
-        if surface.renderer==nil {DispatchQueue.main.async {failed=true}}
+        surface.onError={ [failure=$failed] in failure.wrappedValue=true }
+        if surface.renderer==nil {DispatchQueue.main.async {surface.onError?()}}
         return surface
     }
     func updateNSView(_ v:Surface,context:Context) {

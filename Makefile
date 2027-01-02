@@ -34,7 +34,26 @@ build/venus-video-test: Tests/VenusVideo.cpp vm/venus/video.inc vm/venus/rows.in
 video-test: build/venus-video-test
 	./build/venus-video-test
 
-test: bezel-test video-test
+build/fastscan-test: Tests/FastScanTest.cpp vm/guest/fastscan.inc
+	mkdir -p build
+	$(CXX) -std=c++20 -O2 -pthread $< -o $@
+
+.PHONY: fastscan-test
+fastscan-test: build/fastscan-test
+	./build/fastscan-test
+
+build/usbport-test: Tests/USBPortTest.cpp vm/guest/usbport.inc
+	mkdir -p build
+	$(CXX) -std=c++17 -O2 $< -o $@
+
+.PHONY: usbport-test display-test
+usbport-test: build/usbport-test
+	./build/usbport-test
+
+display-test:
+	python3 Tests/test-display.py
+
+test: bezel-test video-test fastscan-test usbport-test
 endif
 
 test: .venv/ready build/hello build/dynamic

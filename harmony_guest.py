@@ -7,6 +7,7 @@ control channel. No host file sharing, forwarded ports or console commands.
 import fcntl
 import gzip
 import hashlib
+import json
 import os
 from pathlib import Path
 import signal
@@ -61,12 +62,22 @@ def install(archive,dest):
         stage.rename(dest)
 
 
-def initrd(assets,device,venus=False):
+def guest_dir(assets,device,venus=False):
     # A combined update may retain the existing phone guest while upgrading
     # the PC mount driver. Standard source builds use a shared guest.
+    assets=Path(assets)
+    if venus:return assets/'venus'
     pc=assets/'guest-pc'
-    files=pc if device=='pc' and pc.is_dir() else assets/'guest'
-    if venus:files=assets/'venus'
+    return pc if device=='pc' and pc.is_dir() else assets/'guest'
+
+
+def wants_scanout(assets,device):
+    """Only rebuilt PC guests can push RGBX over the display port."""
+    return device=='pc' and (guest_dir(assets,device)/'fastscan').is_file()
+
+
+def initrd(assets,device,venus=False):
+    files=guest_dir(assets,device,venus)
     if (files/'source-revision').read_text().strip()!=SOURCE:
         raise ValueError('Linux 启动组件版本不符')
     records=[(d,0o40755,b'') for d in ('dev','proc','sys')]
@@ -114,6 +125,12 @@ def make_disk(template,path):
 
 def desktop_mode(value,quality="balanced"):
     # Use the active screen's logical aspect ratio. Limit software GPU load.
+    if quality in ('metal','venus-fx'):
+        # Same geometry for rendering, scanout and touch. Halving the native
+        # axes cuts the number of pixels copied per frame to one quarter.
+        x,y,_=desktop_mode(value,'sharp')
+        x,y=max(320,round(x/32)*16),max(320,round(y/4)*2)
+        return x,y,max(100,round(min(x,y)/6))
     fallback=(2560,1600,229) if quality in ('sharp','venus') else DISPLAY['pc']
     try:
         w,h=map(int,value.split('x'))
@@ -121,10 +138,6 @@ def desktop_mode(value,quality="balanced"):
         return fallback
     if not (320<=w<=16384 and 320<=h<=16384):
         return fallback
-    if quality=='metal':
-        x,y,_=desktop_mode(value,'sharp')
-        x,y=max(320,round(x/32)*16),max(320,round(y/4)*2)
-        return x,y,max(100,round(min(x,y)/6))
     if quality in ('sharp','venus'):
         # Use the full long edge, including on MacBook displays with a notch.
         if w>=h:
@@ -151,7 +164,27 @@ def display_for(device):
     return DISPLAY[device]
 
 
-def command(base, runtime, work, memory, cores, online=False, venus=None):
+def venus_hostmem():
+    """Pick a PCI window the hypervisor can address, independent of guest RAM."""
+    # The virt machine's large PCI region starts at 512 GiB. On a 36-bit
+    # IPA host the 2 GiB BAR can break enumeration of all VirtIO devices.
+    # 256 MiB fits in low MMIO. This limits mappings, not the Metal heap.
+    import ctypes
+    try:
+        hv=ctypes.CDLL('/System/Library/Frameworks/Hypervisor.framework/Hypervisor')
+        bits=ctypes.c_uint32()
+        if hv.hv_vm_config_get_max_ipa_size(ctypes.byref(bits))==0 and bits.value>=40:
+            return '2G'
+    except (OSError,AttributeError):
+        pass
+    return '256M'
+
+
+def screen_socket(work,venus,scanout):
+    return work/('venus.sock' if venus else 'scanout.sock' if scanout else 'display.sock')
+
+
+def command(base, runtime, work, memory, cores, online=False, venus=None, scanout=False):
     width,height,dpi=display_for(base.name)
     if memory not in (3072,4096,6144,8192) or cores not in (2,4,6,8):
         raise ValueError('虚拟机配置错误')
@@ -170,7 +203,7 @@ def command(base, runtime, work, memory, cores, online=False, venus=None):
     args=['qemu-system-aarch64','-no-user-config','-nodefaults','-no-reboot',
           '-machine','virt,accel=hvf,gic-version=3','-cpu','host','-m',str(memory),
           '-smp',str(cores),'-kernel',runtime/'kernel','-initrd',work/'initrd',
-          '-serial','stdio','-display','none','-monitor','none','-vnc',f'unix:{work}/display.sock',
+          '-serial','stdio','-display','none','-monitor','none',
           '-append','console=ttyAMA0 panic=-1 loglevel=6 '+' '.join(
               f'drmy.{k}={v}' for k,v in settings.items())]
     disks={n:base/(n+'.img') for n in DISKS}
@@ -191,12 +224,15 @@ def command(base, runtime, work, memory, cores, online=False, venus=None):
         args[0]=venus/'bin/qemu-system-aarch64'
         args[args.index('-machine')+1]='virt,gic-version=3'
         args[args.index('-display')+1]='cocoa,gl=on'
-        idx=args.index('-vnc')
-        args[idx:idx+2]=['-accel','hvf,ipa-granule=4k']
+        args.extend(['-accel','hvf,ipa-granule=4k'])
         args[args.index(f'virtio-gpu-pci,xres={width},yres={height}')]=(
-            f'virtio-gpu-gl-pci,blob=true,venus=true,hostmem=2G,xres={width},yres={height}')
-        args.extend(['-chardev',f'socket,id=mirror,path={work}/venus.sock,server=on,wait=off',
+            f'virtio-gpu-gl-pci,blob=true,venus=true,hostmem={venus_hostmem()},xres={width},yres={height}')
+    screen=screen_socket(work,venus,scanout)
+    if venus or scanout:
+        args.extend(['-chardev',f'socket,id=mirror,path={screen},server=on,wait=off',
                      '-device','virtserialport,chardev=mirror,name=macmony.screen'])
+    else:
+        args.extend(['-vnc',f'unix:{screen}'])
     return args
 
 
@@ -299,7 +335,7 @@ VEE_SHA256='316eee6b97b65fb95890b0772af814ea492c8c6305e5c1b8458cba38cba27082'
 KK_VERSION='steamac-1.15.2-3'
 
 
-def kk_ready(path):
+def kk_ready(path,final=None):
     kk=path/'kk'
     try:
         if (kk/'.version').read_text().strip()!=KK_VERSION:
@@ -307,12 +343,16 @@ def kk_ready(path):
     except OSError:
         return False
     try:
+        manifest='share/vulkan/icd.d/KosmicKrisp_icd.json'
+        expected=str(((final or path)/'kk/lib/libvulkan_kosmickrisp.dylib').resolve())
+        # Manifests contain absolute paths and can be stale after moving a VM.
+        for base in (kk,path):
+            if json.loads((base/manifest).read_text())['ICD']['library_path']!=expected:
+                return False
         return ((kk/'lib/libvulkan_kosmickrisp.dylib').is_file()
-                and (kk/'share/vulkan/icd.d/KosmicKrisp_icd.json').is_file()
-                and (path/'share/vulkan/icd.d/KosmicKrisp_icd.json').is_file()
                 and not (path/'lib/libvulkan.1.dylib').is_symlink()
                 and (path/'lib/libvulkan.1.dylib').read_bytes()==(kk/'lib/libvulkan.1.dylib').read_bytes())
-    except OSError:
+    except (OSError,ValueError,KeyError,TypeError):
         return False
 
 
@@ -337,8 +377,9 @@ def install_kk(path, assets, final):
             target.rename(backup)
     shutil.copy2(stage/'lib/libvulkan.1.dylib',target)
     target.chmod(0o755)
-    manifest=('{"file_format_version":"1.0.1","ICD":{"api_version":"1.4.363","library_path":"'
-              +str((final/'kk/lib/libvulkan_kosmickrisp.dylib').resolve())+'"}}\n')
+    manifest=json.dumps({'file_format_version':'1.0.1','ICD':{
+        'api_version':'1.4.363','library_path':str((final/'kk/lib/libvulkan_kosmickrisp.dylib').resolve())
+    }},ensure_ascii=False)+'\n'
     for base in (stage,path):
         icd=base/'share/vulkan/icd.d/KosmicKrisp_icd.json'
         icd.parent.mkdir(parents=True,exist_ok=True)
@@ -368,7 +409,7 @@ def ensure_venus(root, assets, *, graphics=True):
                     for p in ('bin/qemu-system-aarch64','libexec/virgl_render_server'))
                 and (path/'lib/libMoltenVK.dylib').is_file() and (path/'share/qemu').is_dir())
     def ready(path):
-        return base_ready(path) and (not graphics or kk_ready(path))
+        return base_ready(path) and (not graphics or kk_ready(path,dest))
     root.mkdir(parents=True,exist_ok=True)
     with (root/'.vee-install.lock').open('a+b') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
@@ -406,16 +447,19 @@ def session(base,runtime,assets,*,test_monitor=False):
     os.environ['PATH']='/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
     venus=None
     env=os.environ.copy()
-    if base.name=='pc' and os.getenv('MACMONY_QUALITY')=='venus':
+    if base.name=='pc' and os.getenv('MACMONY_QUALITY') in ('venus','venus-fx'):
         shim=(Path(assets)/'venus/headless-cocoa.dylib').resolve()
         if not shim.is_file() or ':' in str(shim):
             raise RuntimeError('缺少可用的 Venus 无窗口组件，请重新构建 Macmony')
         venus=ensure_venus(runtime.parent,Path(assets))
         icd=str(venus/'kk/share/vulkan/icd.d/KosmicKrisp_icd.json')
-        env.update(RENDER_SERVER_EXEC_PATH=str(venus/'libexec/virgl_render_server'),
+        # A desktop can stop repainting after a single update. Dropping draws
+        # during shader compilation leaves the first menu blank until reopened.
+        env.update(MESA_KK_ASYNC_DRAWS='0',
+                   RENDER_SERVER_EXEC_PATH=str(venus/'libexec/virgl_render_server'),
                    DYLD_INSERT_LIBRARIES=str(shim),
                    DYLD_FALLBACK_LIBRARY_PATH=str(venus/'kk/lib')+':'+str(venus/'lib'),
-                   VK_DRIVER_FILES=icd,VK_ICD_FILENAMES=icd,MVK_CONFIG_LOG_LEVEL='1')
+                   VK_DRIVER_FILES=icd,VK_ICD_FILENAMES=icd)
     bundled=None
     if not venus and not shutil.which('qemu-system-aarch64'):
         import platform
@@ -426,7 +470,7 @@ def session(base,runtime,assets,*,test_monitor=False):
             raise RuntimeError('未找到 QEMU，请先安装 Homebrew 的 qemu 软件包')
     width,height,_=display_for(base.name)
     ram=int(os.getenv('MACMONY_RAM','4096'))
-    cores=int(os.getenv('MACMONY_CPUS','2'))
+    cores=int(os.getenv('MACMONY_CPUS','4' if base.name=='pc' else '2'))
     with (base/'.vm-lock').open('a+b') as lock,tempfile.TemporaryDirectory(prefix='macmony-',dir='/tmp') as tmp:
         try:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -435,10 +479,11 @@ def session(base,runtime,assets,*,test_monitor=False):
         make_disk(runtime/'data.sparse',base/'compat-data.img')
         work=Path(tmp)
         (work/'initrd').write_bytes(initrd(assets,base.name,bool(venus)))
-        args=command(base,runtime,work,ram,cores,os.getenv('MACMONY_NETWORK')=='1',venus)
+        scanout=not venus and wants_scanout(assets,base.name)
+        args=command(base,runtime,work,ram,cores,os.getenv('MACMONY_NETWORK')=='1',venus,scanout)
         if bundled:
             args[0]=bundled/'bin/qemu-system-aarch64'
-        screen=work/('venus.sock' if venus else 'display.sock')
+        screen=screen_socket(work,venus,scanout)
         if test_monitor:
             args.extend(['-qmp',f'unix:{work}/monitor,server=on,wait=off'])
             print('Diagnostic directory',tmp,flush=True)
@@ -453,11 +498,14 @@ def session(base,runtime,assets,*,test_monitor=False):
                     if (work/'ctl').exists() and screen.exists():break
                     time.sleep(.05)
                 if stopping.is_set():return 0
-                if vm.poll() is not None or not (work/'ctl').exists():
+                if vm.poll() is not None or not (work/'ctl').exists() or not screen.exists():
                     raise RuntimeError('虚拟机启动失败，请检查设备目录下的 harmony.log')
                 with socket.socket(socket.AF_UNIX) as channel:
                     channel.connect(str(work/'ctl'))
-                    if venus:print('@renderer '+str(vm.pid),flush=True)
+                    if venus:
+                        gpu=next(opt for opt in args if str(opt).startswith('virtio-gpu-gl-pci,'))
+                        print(f'Venus · KosmicKrisp · {gpu}',flush=True)
+                        print('@renderer '+str(vm.pid),flush=True)
                     print('@screen '+str(screen),flush=True)
                     send_lock=threading.Lock()
                     def send(data):

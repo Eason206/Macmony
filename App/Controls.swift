@@ -31,7 +31,10 @@ struct VMSettings: View {
                 }
                 if session.pc {
                     Picker("显示清晰度",selection:$quality) {
-                        if Session.supportsVenus { Text("Vulkan → Metal · 实验性").tag("venus") }
+                        if Session.supportsVenus {
+                            Text("Vulkan → MetalFX · 流畅 · 实验性").tag("venus-fx")
+                            Text("Vulkan → Metal · 实验性").tag("venus")
+                        }
                         Text("兼容 · 1080 × 720 · 触控").tag("compat")
                         Text("流畅 · 最高 1440 × 720").tag("lite")
                         Text("均衡 · 最高 1600 × 1000").tag("balanced")
@@ -40,9 +43,14 @@ struct VMSettings: View {
                     }
                 }
                 if session.pc {
-                    if quality=="venus" {
+                    if Session.usesVenus(quality) {
+                        Text("虚拟 GPU · Venus → KosmicKrisp → Metal")
+                            .font(.caption).foregroundStyle(.secondary)
                         Text("首次使用约需 400 MB 空间。实验驱动可能花屏或在登录时退出，遇到问题请切回 MetalFX。")
                             .font(.callout).foregroundStyle(.secondary)
+                    } else {
+                        Text("鸿蒙使用 CPU 渲染，Mac 使用 Metal 显示。")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     Toggle("界面动画和玻璃效果（按渲染器支持）",isOn:$glass)
                     if glass {
