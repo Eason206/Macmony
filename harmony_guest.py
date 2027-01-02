@@ -142,8 +142,13 @@ def desktop_mode(value,quality="balanced"):
     return width,height,max(100,min(280,round(height/6)))
 
 
+def venus_m5_compat():
+    return os.getenv('MACMONY_QUALITY')=='venus' and os.getenv('MACMONY_VENUS_M5')=='1'
+
+
 def display_for(device):
     if device=='pc':
+        if venus_m5_compat():return desktop_mode(os.getenv('MACMONY_DESKTOP',''),'sharp')
         if os.getenv('MACMONY_QUALITY')=='compat':return 1080,720,120
         return desktop_mode(os.getenv('MACMONY_DESKTOP',''),os.getenv('MACMONY_QUALITY','balanced'))
     if device=='phone' and os.getenv('MACMONY_LITE')=='1':
@@ -166,7 +171,11 @@ def command(base, runtime, work, memory, cores, online=False, venus=None):
     if base.name=='phone' or max(width,height)==2560 or os.getenv('MACMONY_QUALITY')=='metal':
         settings['para']='persist.rosen.disableddgr.enabled=1'
     if venus:
-        settings.update(rows='256,256,256,256,256',anim=1,para='persist.rosen.disableddgr.enabled=1')
+        if venus_m5_compat():
+            settings.pop('para',None)  # Native size would otherwise force disableddgr.
+            settings.update(rows='16,16,16,16,16',anim=1)
+        else:
+            settings.update(rows='256,256,256,256,256',anim=1,para='persist.rosen.disableddgr.enabled=1')
     args=['qemu-system-aarch64','-no-user-config','-nodefaults','-no-reboot',
           '-machine','virt,accel=hvf,gic-version=3','-cpu','host','-m',str(memory),
           '-smp',str(cores),'-kernel',runtime/'kernel','-initrd',work/'initrd',
@@ -336,6 +345,9 @@ def session(base,runtime,assets,*,test_monitor=False):
         venus=ensure_venus(runtime.parent,Path(assets))
         env.update(RENDER_SERVER_EXEC_PATH=str(venus/'libexec/virgl_render_server'),
                    DYLD_FALLBACK_LIBRARY_PATH=str(venus/'lib'),MVK_CONFIG_LOG_LEVEL='1')
+        if venus_m5_compat():
+            env.update(MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE='1',
+                       MVK_CONFIG_FAST_MATH_ENABLED='0',MVK_CONFIG_USE_COMMAND_POOLING='0')
     if not venus and not shutil.which('qemu-system-aarch64'):
         raise RuntimeError('未找到 QEMU，请先安装 Homebrew 的 qemu 软件包')
     width,height,_=display_for(base.name)

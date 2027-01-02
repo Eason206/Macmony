@@ -447,7 +447,7 @@ class VenusTests(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         import harmony_guest as h,os
-        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'MACMONY_DESKTOP':'1470x923','MACMONY_QUALITY':'venus'}):
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'MACMONY_DESKTOP':'1470x923','MACMONY_QUALITY':'venus','MACMONY_VENUS_M5':'0'}):
             base=Path(t)/'pc'
             base.mkdir()
             for f in [*(s+'.img' for s in h.DISKS),'guest.erofs','compat-data.img']:
@@ -464,6 +464,29 @@ class VenusTests(unittest.TestCase):
             fallback=h.command(base,base,base,6144,2)
             self.assertIn('-vnc',fallback)
             self.assertNotIn('drmy.rows',fallback[fallback.index('-append')+1])
+
+    def test_venus_m5_native_touch(self):
+        import os,tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import harmony_guest as h
+        env={'MACMONY_DESKTOP':'1470x924','MACMONY_QUALITY':'venus','MACMONY_VENUS_M5':'1'}
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,env):
+            base=Path(t)/'pc'
+            base.mkdir()
+            for name in [*(s+'.img' for s in h.DISKS),'guest.erofs','compat-data.img']:
+                (base/name).touch()
+            w,height,dpi=h.display_for('pc')
+            self.assertEqual((w,height,dpi),(2560,1610,230))
+            args=h.command(base,base,base,6144,2,venus=base)
+            cmdline=args[args.index('-append')+1]
+            self.assertIn('drmy.w=2560 drmy.h=1610 drmy.dpi=230',cmdline)
+            self.assertIn('drmy.rows=16,16,16,16,16',cmdline)
+            self.assertNotIn('disableddgr',cmdline)
+            self.assertTrue(any('venus=true' in str(a) and 'xres=2560,yres=1610' in str(a) for a in args))
+            self.assertEqual(list(h.gesture('point 32767 32767',w,height)),[('T 0 2559 1609',0)])
+            os.environ['MACMONY_QUALITY']='metal'
+            self.assertEqual(h.display_for('pc'),(1280,804,134))
 
 class PCDriverTests(unittest.TestCase):
     def test_adapter_is_pc_software_only(self):
