@@ -26,7 +26,7 @@ build/phone-layout-test: App/PhoneLayout.swift Tests/PhoneLayoutTests.swift
 .PHONY: bezel-test
 bezel-test: build/phone-layout-test
 	./build/phone-layout-test
-build/venus-video-test: Tests/VenusVideo.cpp vm/venus/video.inc vm/venus/rows.inc
+build/venus-video-test: Tests/VenusVideo.cpp vm/venus/video.inc vm/venus/rows.inc vm/venus/extent.inc
 	mkdir -p build
 	$(CXX) -std=c++17 -O2 $< -o $@
 

@@ -20,7 +20,17 @@ static void testRows(size_t srcPitch,size_t dstPitch,size_t rowBytes,size_t h){
     assert(copyRows(back.data(),back.size(),srcPitch,dst.data()+13,capacity,dstPitch,rowBytes,h));
     assert(src==back);
 }
+#include "../vm/venus/extent.inc"
 int main(){
+    assert(!validImageExtent(2560,0,1,1,1));
+    assert(!validImageExtent(0,1,1,1,1));
+    assert(!validImageExtent(1,1,1,2,1));
+    assert(!validImageExtent(64,64,1,0,1));
+    assert(!validImageExtent(64,64,1,33,1));
+    assert(validImageExtent(1,1,1,1,1));
+    assert(validImageExtent(2560,1,1,12,1));
+    assert(validImageExtent(2560,1610,1,1,1));
+    assert(validImageExtent(2,2,1,2,6));
     testRows(512,320,67*4,67);
     testRows(256,384,48*4,11);
     testRows(10240,10240,10240,1610);

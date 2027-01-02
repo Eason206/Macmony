@@ -28,6 +28,17 @@ assert 'f->format=yuv?VK_FORMAT_UNDEFINED:vkfmt(m)' in s
 s=s.replace('f->format=yuv?VK_FORMAT_UNDEFINED:vkfmt(m)', 'if(yuv){o->allocationSize=filmSize(h);yuv=false;} f->format=filmFormat(m)?VK_FORMAT_R8G8B8A8_UNORM:vkfmt(m)')
 assert s.count('u32 px=yuv?')==1
 s=s.replace('u32 px=yuv?', 'if(filmFormat(fmt)){k.format=VK_FORMAT_R8G8B8A8_UNORM;yuv=false;} u32 px=yuv?')
+entry='API VkResult x_vkCreateImage(VkDevice d,const VkImageCreateInfo*ci,const VkAllocationCallbacks*c,VkImage*o){'
+assert s.count(entry)==1
+s=s.replace(entry,(root/'extent.inc').read_text()+entry+"""
+ if(!ci||!o)return VK_ERROR_INITIALIZATION_FAILED;
+ const auto extent=ci->extent;
+ if(!validImageExtent(extent.width,extent.height,extent.depth,ci->mipLevels,ci->arrayLayers)){
+    *o=VK_NULL_HANDLE;
+    LOG(5,"Skipped invalid image %{public}ux%{public}u",extent.width,extent.height);
+    return VK_ERROR_FORMAT_NOT_SUPPORTED;
+ }
+""")
 p.write_text(s)
 
 p=Path("ios/guest/prepare.cc")
